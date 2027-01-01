@@ -239,6 +239,24 @@ python3 post/plot_rupture.py preprocess/config.json
 python3 post/plot_rupture.py --config preprocess/config_tangshan.json
 \end{lstlisting}
 
+For compatibility with the legacy MATLAB workflow, \texttt{post} also
+provides translated functions with the original names: \texttt{fault\_num\_time},
+\texttt{gather\_fault\_1tlay}, \texttt{gather\_fault}, \texttt{gather\_fault\_final},
+\texttt{gather\_fault\_notime}, \texttt{gather\_fault\_coord},
+\texttt{gather\_fault\_media}, \texttt{calculateMw}, \texttt{draw\_slip},
+\texttt{draw\_sliprate}, \texttt{draw\_sliprate\_3cmp},
+\texttt{draw\_slip\_init\_t0}, \texttt{draw\_seismo\_fault},
+\texttt{draw\_PG\_V\_A\_D}, \texttt{draw\_snaps\_fault},
+\texttt{creat\_source\_info}, \texttt{src\_export} and
+\texttt{convsrc\_latlon2cart}.  Their gather functions simplify the old
+per-rank loops to a direct rank-0 global-file read, return plane arrays in
+MATLAB ``(j, k)`` orientation, and match variable names case-insensitively
+(so legacy names such as \texttt{slip1} and \texttt{init\_t0} work).
+\texttt{calculateMw} uses
+$M_0=\sum \mu\,\mathrm{Slip}\,\mathrm{jac}\,dh^2$ and
+$M_w=\frac{2}{3}\log_{10}M_0-6.06$; when \texttt{dh} is omitted it is read
+from \texttt{grid.fault\_interval} for the dimensionless new \texttt{jac}.
+
 The moment-rate calculation uses \texttt{dh = grid.fault\_interval} and
 $\mu=\rho V_s^2$ from a homogeneous medium configuration (or explicit
 \texttt{rho}/\texttt{vs} arguments).
