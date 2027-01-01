@@ -1,0 +1,11 @@
+build/
+*.so
+*.pyd
+__pycache__/
+*.pyc
+/output/
+/preprocess/fault_plane/
+/preprocess/fault_station.json
+/preprocess/station.json
+/preprocess/source.json
+/post/example_figure.png

@@ -1,0 +1,100 @@
+{
+  "grid": {
+    "shape": [100, 460, 230],
+    "type": "fault_plane",
+    "fault_interval": 100.0
+  },
+  "metric": {
+    "type": "calculate"
+  },
+  "time": {
+    "dt": 0.004,
+    "steps": 2500,
+    "start": 0.0,
+    "check_stability": true
+  },
+  "boundaries": {
+    "x_left": {
+      "type": "cfspml",
+      "number_of_layers": 30,
+      "alpha_max": 3.14,
+      "beta_max": 2.0,
+      "ref_vel": 7000.0
+    },
+    "x_right": {
+      "type": "cfspml",
+      "number_of_layers": 30,
+      "alpha_max": 3.14,
+      "beta_max": 2.0,
+      "ref_vel": 7000.0
+    },
+    "y_front": {
+      "type": "cfspml",
+      "number_of_layers": 30,
+      "alpha_max": 3.14,
+      "beta_max": 2.0,
+      "ref_vel": 7000.0
+    },
+    "y_back": {
+      "type": "cfspml",
+      "number_of_layers": 30,
+      "alpha_max": 3.14,
+      "beta_max": 2.0,
+      "ref_vel": 7000.0
+    },
+    "z_bottom": {
+      "type": "cfspml",
+      "number_of_layers": 30,
+      "alpha_max": 3.14,
+      "beta_max": 2.0,
+      "ref_vel": 7000.0
+    },
+    "z_top": {
+      "type": "free"
+    }
+  },
+  "medium": {
+    "type": "elastic_iso",
+    "input": "homogeneous",
+    "rho": 2670.0,
+    "vp": 6000.0,
+    "vs": 3464.0
+  },
+  "stations": {
+    "file": "preprocess/station.json"
+  },
+  "receiver_lines": [],
+  "snapshots": [
+    {
+      "name": "volume_vel",
+      "start": [0, 0, 229],
+      "count": [100, 460, 1],
+      "increment": [1, 1, 1],
+      "time_start": 99,
+      "time_increment": 100,
+      "save_velocity": true,
+      "save_stress": false,
+      "save_strain": false
+    }
+  ],
+  "fault": {
+    "x_index": [50],
+    "grid": [[79, 379, 79, 229]],
+    "geometry_directory": "preprocess/fault_plane",
+    "initial_stress_directory": "preprocess/fault_plane",
+    "method": 1,
+    "station_file": "preprocess/fault_station.json",
+    "io_skip": 100
+  },
+  "output": {
+    "directory": "output",
+    "export_grid": true,
+    "export_metric": true,
+    "export_medium": true,
+    "chunk_steps": 10,
+    "event": "tpv"
+  },
+  "parallel": {
+    "process_grid": [1, 1, 1]
+  }
+}

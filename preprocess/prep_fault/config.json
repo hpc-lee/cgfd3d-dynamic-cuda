@@ -1,0 +1,73 @@
+{
+  "fault_plane": {
+    "x": 0.0,
+    "nj": 400,
+    "nk": 200,
+    "dy": 100.0,
+    "dz": 100.0,
+    "y_origin": 0.0,
+    "z_top": 0.0,
+    "strike_deg": 120.0
+  },
+  "wavefield": {
+    "nx": 100,
+    "dx": 100.0,
+    "x_fault_index": 50,
+    "pml_layers": 30,
+    "y_pml_layers": 30,
+    "z_bottom_pml_layers": 30,
+    "j_offset": 30,
+    "k_offset": 30,
+    "ny": 460,
+    "nk": 230
+  },
+  "friction": {
+    "slip_region": {
+      "j1": 50,
+      "j2": 350,
+      "k1": 50,
+      "k2": 200,
+      "index_base": 1,
+      "space": "fault_plane"
+    },
+    "mu_s": 0.26,
+    "mu_d": 0.24,
+    "dc": 0.2,
+    "locked_mu_s": 1500.0,
+    "c0": 0.0
+  },
+  "initial_stress": {
+    "Sv": 120000000.0,
+    "SH_over_Sv": 1.88,
+    "Sh_over_Sv": 0.38,
+    "SH_azimuth_deg": 100.0,
+    "strike_deg": 120.0,
+    "depth_scale_limit": 5000.0,
+    "depth_scale_min_fraction": 0.006666666666666667
+  },
+  "nucleation": {
+    "shape": "circle",
+    "radius": 1000.0,
+    "transition_layers": 15,
+    "center": {
+      "j": 200,
+      "k": 150,
+      "index_base": 1,
+      "space": "fault_plane"
+    },
+    "overstress_factor": 1.001
+  },
+  "output": {
+    "fault_directory": "preprocess/fault_plane",
+    "fault_station_file": "preprocess/fault_station.json"
+  },
+  "fault_stations": [
+    {"name": "recv1_y_z", "fault": 0, "y": 100, "z": 150},
+    {"name": "recv2_y_z", "fault": 0, "y": 150, "z": 150},
+    {"name": "recv3_y_z", "fault": 0, "y": 200, "z": 150},
+    {"name": "recv4_y_z", "fault": 0, "y": 250, "z": 150},
+    {"name": "recv5_y_z", "fault": 0, "y": 200, "z": 200},
+    {"name": "recv6_y_z", "fault": 0, "y": 300, "z": 190}
+  ],
+  "index_convention": "fault_plane space indices are 1-based (MATLAB convention): j along strike toward +y, k from bottom toward free surface. The generator converts them to 0-based global wavefield indices by subtracting 1 and adding j_offset/k_offset."
+}

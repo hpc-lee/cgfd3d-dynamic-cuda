@@ -1,0 +1,130 @@
+\chapter{Dynamic Fault Rupture}
+\label{chap:fault}
+
+The GPU solver supports dynamic earthquake rupture on one or more planar
+fault surfaces embedded in a three-dimensional elastic isotropic model.  The
+dynamic-fault implementation is FP32 only; all wavefield, coefficient, and
+fault-state arrays are stored in single precision.
+
+\section{Configuration}
+
+A dynamic-fault run uses \texttt{grid.type = "fault\_plane"} and an
+\texttt{elastic\_iso} medium.  The \texttt{source} section is optional when a
+fault is present; a pure rupture run may have no external source.
+
+\begin{lstlisting}
+"grid": {
+  "shape": [100, 460, 230],
+  "type": "fault_plane",
+  "fault_interval": 100.0
+},
+"medium": {
+  "type": "elastic_iso",
+  "input": "homogeneous",
+  "rho": 2670.0, "vp": 6000.0, "vs": 3464.0
+},
+"fault": {
+  "x_index": [50],
+  "grid": [[79, 379, 79, 229]],
+  "geometry_directory": "preprocess/fault_plane",
+  "initial_stress_directory": "preprocess/fault_plane",
+  "method": 1,
+  "station_file": "preprocess/fault_station.json",
+  "io_skip": 100
+},
+"parallel": {"process_grid": [1, 2, 2]}
+\end{lstlisting}
+
+\texttt{fault.x\_index} lists the zero-based $i$ grid indices of the fault
+planes (strictly increasing, at most five faults).  \texttt{fault.grid}
+provides the 0-based inclusive local rupture-box bounds
+$[j_1,j_2,k_1,k_2]$ on the fault plane; a single box is replicated for every
+fault when several planes are configured.  \texttt{method} selects the
+fault-interface discretization (1 or 2), \texttt{io\_skip} controls the output
+frame stride, and \texttt{station\_file} is optional.
+
+\texttt{grid.fault\_interval} is the horizontal spacing (m) used to extend the
+first and last fault-plane geometries in the $i$ direction.  Multiple fault
+planes are joined by piecewise-linear interpolation of $x$, $y$, and $z$.
+Outside the physical $j/k$ extent, coordinates are extended by mirror
+reflection to populate the ghost layers used by the metric stencil.
+
+\section{Fault Geometry and Initial Stress}
+
+For fault $f$ (1-based), \texttt{geometry\_directory} must contain
+\texttt{fault\_coord\_$f$.nc} with 2-D variables \texttt{x}, \texttt{y},
+\texttt{z} on \texttt{(k, j)} (transposed \texttt{(j, k)} files with explicit
+dimension names are also accepted).  Optional \texttt{vec\_n},
+\texttt{vec\_m}, \texttt{vec\_l} on \texttt{(3, k, j)} and \texttt{jac} on
+\texttt{(k, j)} are read for compatibility; normal and slip vectors are
+computed from the grid metric by the solver.
+
+\texttt{initial\_stress\_directory} must contain
+\texttt{init\_stress\_$f$.nc} with 2-D arrays on \texttt{(k, j)}:
+\texttt{Tx}, \texttt{Ty}, \texttt{Tz} (initial stress components),
+\texttt{mu\_s}, \texttt{mu\_d} (static and dynamic friction coefficients),
+\texttt{Dc} (critical slip distance), and \texttt{C0} (cohesion).
+
+The preprocessing helper reads \texttt{preprocess/prep\_fault/config.json}
+and generates the planar geometry, initial stress/friction fields, and
+fault-station JSON:
+
+\begin{lstlisting}
+python3 preprocess/prep_fault/gen_fault_plane.py
+\end{lstlisting}
+
+\section{Fault Stations}
+
+The fault station file is JSON with index coordinates on a fault plane:
+
+\begin{lstlisting}
+{
+  "coordinate_type": "index",
+  "stations": [
+    {"name": "fs1", "fault": 0, "y": 49.5, "z": 49.25}
+  ]
+}
+\end{lstlisting}
+
+\texttt{fault} is a 0-based fault index; \texttt{y} and \texttt{z} are
+0-based fractional $j$ and $k$ indices on that fault.  A legacy text format is
+also accepted: a count line followed by \texttt{name fault\_id y z} with a
+1-based fault index and 1-based $j,k$ indices.  Values are bilinearly
+interpolated from the fault-plane fields.
+
+\section{Outputs}
+
+Each fault produces \texttt{fault\_i$f$\_px0\_py0\_pz0.nc} on rank 0 with
+dimensions \texttt{(time, k, j)} (global physical plane) and variables
+\texttt{Tn}, \texttt{Ts1}, \texttt{Ts2} (tractions), \texttt{Vs},
+\texttt{Vs1}, \texttt{Vs2} (slip rates), \texttt{Slip}, \texttt{Slip1},
+\texttt{Slip2}, plus the final fields \texttt{Peak\_vs} and
+\texttt{Init\_t0} on \texttt{(k, j)}.  The file stores the fault-plane
+geometry as NetCDF attributes, including the fault plane $i$ index.
+
+When fault stations are configured, one NetCDF file
+\texttt{<event>.fault\_stations.nc} is written with dimensions
+\texttt{(time, station)} and variables \texttt{time}, \texttt{station\_name},
+\texttt{x}, \texttt{y}, \texttt{z}, \texttt{fault}, and the nine fault output
+variables.
+
+\section{Parallel Decomposition}
+
+Dynamic-fault simulations require \texttt{parallel.process\_grid[0] = 1}
+(one MPI process in $x$); explicit configurations with $npx>1$ are rejected
+because $x$ is the fault-normal direction with few grid points.  Automatic
+selection only enumerates \texttt{[1, npy, npz]} splits.  The fault plane is
+decomposed over the $y$ and $z$ directions.  The CUDA extension exchanges fault-wavefield ghost layers in
+$y$ and $z$ after each Runge--Kutta stage and exchanges one layer of the nine
+fault output fields each time step for station interpolation across process
+boundaries.  Fault-plane fields and station traces are gathered to rank 0 and
+written as one global NetCDF file per fault.
+
+\section{Limitations}
+
+\begin{itemize}
+  \item Only \texttt{elastic\_iso} media and FP32 precision are supported.
+  \item At most five fault planes are supported.
+  \item Fault simulation output is NetCDF; SAC output is not produced.
+  \item The fault interface must be aligned with a constant $i$ grid plane.
+\end{itemize}
