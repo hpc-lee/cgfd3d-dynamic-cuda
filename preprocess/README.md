@@ -29,11 +29,18 @@ preparation inputs:
 - `friction`: slip-region bounds given as physical distances from the padded
   strike ends, from the bottom, and from the surface (9000 m from each padded
   strike end, 9000 m from the bottom, 0 m from the surface), plus `mu_s =
-  0.76`, `mu_d = 0.275`, `Dc = 0.4 m`, locked `mu_s = 1000`.
-- `initial_stress`: `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`,
+  0.55`, `mu_d = 0.275`, `Dc = 0.4 m`, locked `mu_s = 1000`.  On the curved
+  Tangshan surface the resolved deep criticality varies along strike; with
+  `mu_s = 0.5` the maximum outside the nucleation transition is 1.021 (26% of
+  the points outside the transition above one, i.e. would fail at t = 0), so the generator
+  requires at least 0.5375 and `mu_s = 0.55` is used (max 0.9284).
+- `initial_stress`: `Sv = 120 MPa`, `SH = 1.5 Sv`, `Sh = 0.5 Sv`,
   `stress_axis_order = "physical"` (`diag(SH, Sh, Sv)`), `SH` azimuth 87 deg,
-  shallow scaling floor 0.05.  The local strike used for the stress rotation
-  is taken from `surface.strike_estimate_deg` and written back to
+  shallow scaling floor 0.05.  On a planar 40.7 deg strike this gives a deep
+  criticality of about 0.92; the curved trace makes the local normal rotate
+  and the maximum in the slip region 0.9284 at `mu_s = 0.55`.  The local
+  strike used for the stress rotation is taken from
+  `surface.strike_estimate_deg` and written back to
   `initial_stress.strike_deg` by the generator.
 - `nucleation`: circular patch radius 1.5 km at 54600 m along strike from the
   first trace point and 9000 m depth, with 15-layer cosine transition.
@@ -88,7 +95,7 @@ azimuth, hanging-wall side and the local coordinate origin, and stores
 `trace_order = "along_strike"`, `strike_deg`, `dip_azimuth_deg` and
 `hanging_wall_side` in `fault_coord_1.nc`; the shallow-scaling floor is
 `max(depth_scale_min_fraction, dz/depth_scale_limit)`.  The current stress
-check gives max `Ts/(mu_s|Tn|) = 0.937` outside the nucleation transition.
+check gives max `Ts/(mu_s|Tn|) = 0.9284` outside the nucleation transition.
 
 ## Saving rupture sources as NetCDF
 

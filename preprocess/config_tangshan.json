@@ -157,7 +157,7 @@
         "distance_from_bottom_m": 9000.0,
         "distance_from_surface_m": 0.0
       },
-      "mu_s": 0.76,
+      "mu_s": 0.55,
       "mu_d": 0.275,
       "dc": 0.4,
       "locked_mu_s": 1000.0,
@@ -165,8 +165,8 @@
     },
     "initial_stress": {
       "Sv": 120000000.0,
-      "SH_over_Sv": 1.88,
-      "Sh_over_Sv": 0.38,
+      "SH_over_Sv": 1.5,
+      "Sh_over_Sv": 0.5,
       "SH_azimuth_deg": 87.0,
       "strike_deg": 40.7,
       "stress_axis_order": "physical",
