@@ -1,10 +1,67 @@
 # cgfd3d-dynamic-cuda Preprocessing
 
-`preprocess/` contains the example dynamic-rupture case and its input
-generators.  The generated binary inputs (fault geometry/stress NetCDF files)
-and solver outputs are ignored by git and must be regenerated before a run.
+`preprocess/` contains two dynamic-rupture examples and their input
+generators.  The generated binary inputs (fault geometry/stress NetCDF
+files), source files, and solver outputs are ignored by git and must be
+regenerated before a run.
 
-## Complete example case
+## Tangshan fault example
+
+`preprocess/config_tangshan.json` is the non-planar Tangshan fault case:
+
+- surface trace `prep_fault/data/tangshan_strike_reverse.txt` and dip profile
+  `prep_fault/data/tangshan_dip.txt` (70 deg, 20 km; a four-segment option is
+  also provided), projected with Bessel-1841 UTM and rotated to the local
+  strike frame;
+- generated fault plane `310 x 991` points (90 m spacing), 100-point padding
+  along strike and dip; active box `j = 101..891, k = 101..310` (1-based);
+- wavefield grid `200 x 991 x 310`, fault at `x_index = 99`, 20-layer CFSPML
+  boundaries and a free top, homogeneous half-space `rho = 2670`,
+  `vp = 6000`, `vs = 3464`, `dt = 0.006 s`, 4000 steps, method 2;
+- initial stress `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`, `SH`
+  azimuth 87 deg, local strike 220 deg, `mu_s = 0.357`, `mu_d = 0.275`,
+  `Dc = 0.4 m`, locked `mu_s = 1000`; circular nucleation radius 1.5 km with
+  15-layer cosine transition.
+
+Generate the Tangshan inputs and run:
+
+```bash
+python3 preprocess/prep_station/gen_station_tangshan.py
+python3 preprocess/prep_fault/gen_fault_tangshan.py
+python3 -m cgfd3d preprocess/config_tangshan.json
+```
+
+`gen_fault_tangshan.py` reads `preprocess/prep_fault/tangshan_config.json`
+and writes `preprocess/fault_plane_tangshan/fault_coord_1.nc` (including
+`x/y/z`, `vec_n/vec_m/vec_l`, and the fault-plane area factor `jac`),
+`init_stress_1.nc`, and `preprocess/fault_station_tangshan.json`.
+
+## Saving rupture sources as NetCDF
+
+After a dynamic run, convert the fault output to the discrete angle-mode
+moment-source NetCDF format read directly by `cgfd3d-cuda` (and by
+`source.file` in `cgfd3d-dynamic-cuda`):
+
+```bash
+python3 preprocess/prep_source/gen_source_nc_from_fault.py \
+  --config preprocess/config_tangshan.json \
+  --output preprocess/source_tangshan.nc \
+  --time-stride 3 --time-length 5.0 \
+  --subfault-strike-points 10 --subfault-dip-points 10
+```
+
+Each active subfault (`Init_t0 > 0`) becomes one point source with
+`strike/dip` from the geometry vectors, `mu = rho * vs^2`, `A` equal to the
+subfault physical surface area, and `D/rake` sampled from `Vs1/Vs2` starting
+at its rupture time.  Coordinates are the local fault-geometry physical
+coordinates (`z` upward) by default; pass `--coordinate-frame utm` to export
+UTM coordinates (relative to the first trace point unless `--origin-x/-y`
+are given) with the global strike angle.  Generated files are written as
+`(number, time)` arrays with `mechanism_type = 1`.
+
+## TPV example case
+
+## TPV example case
 
 `preprocess/config.json` is a self-consistent TPV-style vertical planar fault
 case:
@@ -34,7 +91,8 @@ python3 preprocess/prep_fault/gen_fault_plane.py
 The fault generator reads all parameters from
 `preprocess/prep_fault/config.json` and writes:
 
-- `preprocess/fault_plane/fault_coord_1.nc`;
+- `preprocess/fault_plane/fault_coord_1.nc` (including `vec_n/vec_m/vec_l`
+  and `jac`);
 - `preprocess/fault_plane/init_stress_1.nc`;
 - `preprocess/fault_station.json`.
 
@@ -52,12 +110,16 @@ python3 post/plot_example.py
 
 ## Tools
 
-- `prep_fault/gen_fault_plane.py`: config-driven planar fault geometry,
+- `prep_fault/gen_fault_plane.py`: config-driven planar (TPV) fault geometry,
   initial stress/friction, and fault-station generator.
-- `prep_fault/config.json`: fault geometry, wavefield offsets, friction,
-  initial stress, nucleation, and fault-station parameters.
-- `prep_station/gen_station.py`: generates the surface station line crossing
-  the fault (`preprocess/station.json`).
+- `prep_fault/gen_fault_tangshan.py`: Tangshan non-planar fault generator
+  reading a surface trace and dip profile.
+- `prep_fault/config.json`, `prep_fault/tangshan_config.json`: fault
+  geometry, friction, initial-stress, nucleation, and station parameters.
+- `prep_source/gen_source_nc_from_fault.py`: converts dynamic fault output
+  into a discrete NetCDF source for `cgfd3d-cuda`.
+- `prep_station/gen_station.py`, `gen_station_tangshan.py`: generate surface
+  station JSON files for the TPV and Tangshan examples.
 - `prepare_physical_coordinates.py`: converts 3-D depth points
   (`x y z flag`, flag 1 = depth below the free surface) to absolute physical
   `z` and checks them against the grid.

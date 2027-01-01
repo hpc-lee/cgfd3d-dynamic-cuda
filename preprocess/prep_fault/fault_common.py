@@ -1,0 +1,221 @@
+"""Shared fault-geometry metric, initial-stress, and friction helpers."""
+
+from __future__ import annotations
+
+import math
+from typing import Dict, Tuple
+
+import torch
+
+
+def _plane_to_global(value: float, index_base: int, offset: int) -> int:
+    return int(round(float(value))) - int(index_base) + int(offset)
+
+
+def _take_axis(a: torch.Tensor, axis: int, index: int) -> torch.Tensor:
+    return torch.select(a, axis, index).unsqueeze(axis)
+
+
+def _pad_symm_axis(a: torch.Tensor, axis: int, pad: int = 3) -> torch.Tensor:
+    """Symmetric coordinate extension ``2*edge - mirror`` on one axis."""
+    n = int(a.shape[axis])
+    if n <= pad + 1:
+        raise ValueError("coordinate axis too short for symmetric ghost layers")
+    before = [
+        2.0 * _take_axis(a, axis, 0) - _take_axis(a, axis, d)
+        for d in range(pad, 0, -1)
+    ]
+    after = [
+        2.0 * _take_axis(a, axis, -1) - _take_axis(a, axis, -1 - d)
+        for d in range(1, pad + 1)
+    ]
+    return torch.cat(before + [a] + after, dim=axis)
+
+
+def _centered_6th_derivative(a_pad: torch.Tensor, nk: int,
+                             nj: int, axis: int) -> torch.Tensor:
+    c1, c2, c3 = -1.0 / 60.0, 3.0 / 20.0, -3.0 / 4.0
+    c5, c6, c7 = 3.0 / 4.0, -3.0 / 20.0, 1.0 / 60.0
+    if axis == 0:
+        vals = (
+            c1 * a_pad[0:nk, 3:3 + nj]
+            + c2 * a_pad[1:nk + 1, 3:3 + nj]
+            + c3 * a_pad[2:nk + 2, 3:3 + nj]
+            + c5 * a_pad[4:nk + 4, 3:3 + nj]
+            + c6 * a_pad[5:nk + 5, 3:3 + nj]
+            + c7 * a_pad[6:nk + 6, 3:3 + nj]
+        )
+    else:
+        vals = (
+            c1 * a_pad[3:3 + nk, 0:nj]
+            + c2 * a_pad[3:3 + nk, 1:nj + 1]
+            + c3 * a_pad[3:3 + nk, 2:nj + 2]
+            + c5 * a_pad[3:3 + nk, 4:nj + 4]
+            + c6 * a_pad[3:3 + nk, 5:nj + 5]
+            + c7 * a_pad[3:3 + nk, 6:nj + 6]
+        )
+    return vals
+
+
+def compute_plane_metric(x: torch.Tensor, y: torch.Tensor, z: torch.Tensor,
+                         dh_j: float, dh_k: float = None) -> Dict[str, torch.Tensor]:
+    """Compute unit normal/strike/dip vectors and surface-area factor.
+
+    Arrays use the solver layout ``(nk, nj)`` with ``k`` upward and ``j``
+    along strike.  ``jac`` is the dimensionless fault-plane area factor such
+    that one grid cell has area ``jac * dh_j * dh_k``.
+    """
+    x = torch.as_tensor(x, dtype=torch.float64)
+    y = torch.as_tensor(y, dtype=torch.float64)
+    z = torch.as_tensor(z, dtype=torch.float64)
+    nk, nj = int(x.shape[0]), int(x.shape[1])
+    dh_j = float(dh_j)
+    dh_k = dh_j if dh_k is None else float(dh_k)
+    if dh_j <= 0.0 or dh_k <= 0.0:
+        raise ValueError("fault plane spacings must be positive")
+
+    xp = _pad_symm_axis(_pad_symm_axis(x, 0), 1)
+    yp = _pad_symm_axis(_pad_symm_axis(y, 0), 1)
+    zp = _pad_symm_axis(_pad_symm_axis(z, 0), 1)
+
+    x_xi = torch.ones((nk, nj), dtype=torch.float64)
+    y_xi = torch.zeros_like(x_xi)
+    z_xi = torch.zeros_like(x_xi)
+    x_et = _centered_6th_derivative(xp, nk, nj, 1) / dh_j
+    y_et = _centered_6th_derivative(yp, nk, nj, 1) / dh_j
+    z_et = _centered_6th_derivative(zp, nk, nj, 1) / dh_j
+    x_zt = _centered_6th_derivative(xp, nk, nj, 0) / dh_k
+    y_zt = _centered_6th_derivative(yp, nk, nj, 0) / dh_k
+    z_zt = _centered_6th_derivative(zp, nk, nj, 0) / dh_k
+
+    jacobian = torch.stack([
+        torch.stack([x_xi, x_et, x_zt], dim=-1),
+        torch.stack([y_xi, y_et, y_zt], dim=-1),
+        torch.stack([z_xi, z_et, z_zt], dim=-1),
+    ], dim=-2)
+    inv_jac = torch.linalg.inv(jacobian)
+    vec_n = inv_jac[..., 0, :]
+    vec_n = vec_n / torch.linalg.norm(vec_n, dim=-1, keepdim=True)
+
+    vec_m = torch.stack([x_et, y_et, z_et], dim=-1)
+    vec_m = vec_m / torch.linalg.norm(vec_m, dim=-1, keepdim=True)
+
+    vec_l = torch.cross(vec_n, vec_m, dim=-1)
+
+    tangent_j = torch.stack([x_et, y_et, z_et], dim=-1)
+    tangent_k = torch.stack([x_zt, y_zt, z_zt], dim=-1)
+    jac = torch.linalg.norm(torch.cross(tangent_j, tangent_k, dim=-1), dim=-1)
+
+    return {
+        "vec_n": vec_n.permute(2, 0, 1).contiguous(),
+        "vec_m": vec_m.permute(2, 0, 1).contiguous(),
+        "vec_l": vec_l.permute(2, 0, 1).contiguous(),
+        "jac": jac.contiguous(),
+    }
+
+
+def build_stress_tensor(st: dict) -> torch.Tensor:
+    sv = float(st["Sv"])
+    sh_max = float(st["SH_over_Sv"]) * sv
+    sh_min = float(st["Sh_over_Sv"]) * sv
+    stress_pri = torch.diag(torch.tensor(
+        [-sh_max, -sv, -sh_min], dtype=torch.float64
+    ))
+    angle_x = 90.0 + float(st["strike_deg"])
+    theta = math.radians(float(st["SH_azimuth_deg"]) - angle_x)
+    ct, sn = math.cos(theta), math.sin(theta)
+    trans = torch.tensor(
+        [[ct, sn, 0.0], [-sn, ct, 0.0], [0.0, 0.0, 1.0]],
+        dtype=torch.float64,
+    )
+    return trans @ stress_pri @ trans.t()
+
+
+def compute_stress_and_friction(
+    z_phys: torch.Tensor,
+    vec_n: torch.Tensor,
+    j_coords: torch.Tensor,
+    k_coords: torch.Tensor,
+    dy: float,
+    dz: float,
+    st: dict,
+    fr: dict,
+    nu: dict,
+    center_j: float,
+    center_k: float,
+    box: Tuple[int, int, int, int],
+) -> Dict[str, torch.Tensor]:
+    """Build initial stress and friction fields on the full fault plane.
+
+    ``vec_n`` has shape ``(3, nk, nj)``.  ``box`` is the global 0-based
+    inclusive friction box ``(j1, j2, k1, k2)``.
+    """
+    z64 = z_phys.to(torch.float64)
+    n = vec_n.to(torch.float64)
+    stress = build_stress_tensor(st)
+
+    depth = -z64
+    limit = float(st["depth_scale_limit"])
+    min_frac = float(st["depth_scale_min_fraction"])
+    scale = torch.ones_like(depth)
+    shallow = depth < limit
+    scale[shallow] = torch.clamp(depth[shallow] / limit, min=min_frac)
+
+    temp = torch.einsum("ij,j...->i...", stress, n) * scale[None]
+    tn = (temp * n).sum(dim=0)
+    ts_vec = temp - tn[None] * n
+    ts = torch.sqrt((ts_vec * ts_vec).sum(dim=0))
+    ts_safe = torch.clamp(ts, min=1.0)
+
+    shape = str(nu.get("shape", "circle")).strip().lower()
+    if shape != "circle":
+        raise ValueError(
+            f"unsupported nucleation shape {shape!r}; only 'circle' is implemented"
+        )
+    radius = float(nu["radius"])
+    trans_layers = int(nu["transition_layers"])
+    transition = float(nu.get("transition_distance", trans_layers * dz))
+    r2 = radius + transition
+    dist = torch.sqrt(
+        ((j_coords.to(torch.float64)[None, :] - float(center_j)) * dy) ** 2
+        + ((k_coords.to(torch.float64)[:, None] - float(center_k)) * dz) ** 2
+    ).expand_as(depth)
+    asp = torch.zeros_like(dist)
+    asp[dist <= radius] = 1.0
+    trans_mask = (dist > radius) & (dist <= r2)
+    if bool(trans_mask.any()):
+        asp[trans_mask] = 0.5 * (
+            torch.cos(
+                (dist[trans_mask] - radius) / (r2 - radius) * math.pi
+            )
+            + 1.0
+        )
+
+    mu_s_val = float(fr["mu_s"])
+    c0_val = float(fr["c0"])
+    target = -float(nu["overstress_factor"]) * mu_s_val * tn + c0_val
+    new_ts = asp * (target - ts) + ts
+    temp_new = tn[None] * n + (new_ts / ts_safe)[None] * ts_vec
+
+    tx = temp_new[0].to(torch.float32).contiguous()
+    ty = temp_new[1].to(torch.float32).contiguous()
+    tz = temp_new[2].to(torch.float32).contiguous()
+
+    nk, nj = int(z_phys.shape[0]), int(z_phys.shape[1])
+    j1, j2, k1, k2 = (int(v) for v in box)
+    if not (0 <= j1 <= j2 < nj and 0 <= k1 <= k2 < nk):
+        raise ValueError(
+            "friction slip region falls outside the fault grid: "
+            f"j=[{j1},{j2}], k=[{k1},{k2}], shape=({nk},{nj})"
+        )
+    mu_s = torch.full((nk, nj), float(fr["locked_mu_s"]), dtype=torch.float32)
+    mu_s[k1:k2 + 1, j1:j2 + 1] = torch.tensor(
+        mu_s_val, dtype=torch.float32
+    )
+    mu_d = torch.full((nk, nj), float(fr["mu_d"]), dtype=torch.float32)
+    dc = torch.full((nk, nj), float(fr["dc"]), dtype=torch.float32)
+    c0 = torch.full((nk, nj), c0_val, dtype=torch.float32)
+    return {
+        "Tx": tx, "Ty": ty, "Tz": tz,
+        "mu_s": mu_s, "mu_d": mu_d, "Dc": dc, "C0": c0,
+    }

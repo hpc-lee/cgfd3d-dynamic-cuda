@@ -70,6 +70,10 @@ JSON files, and `output/` are ignored by git.  `post/plot_example.py` writes
 
 ## Default example case
 
+A second, non-planar Tangshan fault example is provided in
+`preprocess/config_tangshan.json`; see [`preprocess/README.md`](preprocess/README.md)
+for its input and source-NetCDF generation commands.
+
 | Item | Value |
 |---|---|
 | Wavefield grid | Fault-plane grid `100 x 460 x 230`, spacing 100 m; x normal `100` points, fault at `i = 50` (30-layer PML each side leaves about 2 km effective width on each side of the fault); y/z cover the fault plane plus PML margins |

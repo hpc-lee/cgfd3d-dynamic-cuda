@@ -9,3 +9,8 @@ __pycache__/
 /preprocess/station.json
 /preprocess/source.json
 /post/example_figure.png
+/preprocess/fault_plane_tangshan/
+/preprocess/fault_station_tangshan.json
+/preprocess/station_tangshan.json
+/preprocess/source_tangshan.nc
+/output_tangshan/

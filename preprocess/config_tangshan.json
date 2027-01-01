@@ -1,0 +1,100 @@
+{
+  "grid": {
+    "shape": [200, 991, 310],
+    "type": "fault_plane",
+    "fault_interval": 90.0
+  },
+  "metric": {
+    "type": "calculate"
+  },
+  "time": {
+    "dt": 0.006,
+    "steps": 4000,
+    "start": 0.0,
+    "check_stability": true
+  },
+  "boundaries": {
+    "x_left": {
+      "type": "cfspml",
+      "number_of_layers": 20,
+      "alpha_max": 3.14,
+      "beta_max": 2.0,
+      "ref_vel": 7000.0
+    },
+    "x_right": {
+      "type": "cfspml",
+      "number_of_layers": 20,
+      "alpha_max": 3.14,
+      "beta_max": 2.0,
+      "ref_vel": 7000.0
+    },
+    "y_front": {
+      "type": "cfspml",
+      "number_of_layers": 20,
+      "alpha_max": 3.14,
+      "beta_max": 2.0,
+      "ref_vel": 7000.0
+    },
+    "y_back": {
+      "type": "cfspml",
+      "number_of_layers": 20,
+      "alpha_max": 3.14,
+      "beta_max": 2.0,
+      "ref_vel": 7000.0
+    },
+    "z_bottom": {
+      "type": "cfspml",
+      "number_of_layers": 20,
+      "alpha_max": 3.14,
+      "beta_max": 2.0,
+      "ref_vel": 7000.0
+    },
+    "z_top": {
+      "type": "free"
+    }
+  },
+  "medium": {
+    "type": "elastic_iso",
+    "input": "homogeneous",
+    "rho": 2670.0,
+    "vp": 6000.0,
+    "vs": 3464.0
+  },
+  "stations": {
+    "file": "preprocess/station_tangshan.json"
+  },
+  "receiver_lines": [],
+  "snapshots": [
+    {
+      "name": "volume_vel",
+      "start": [0, 0, 309],
+      "count": [200, 991, 1],
+      "increment": [1, 1, 1],
+      "time_start": 99,
+      "time_increment": 100,
+      "save_velocity": true,
+      "save_stress": false,
+      "save_strain": false
+    }
+  ],
+  "fault": {
+    "x_index": [99],
+    "grid": [[100, 890, 100, 309]],
+    "geometry_directory": "preprocess/fault_plane_tangshan",
+    "initial_stress_directory": "preprocess/fault_plane_tangshan",
+    "method": 2,
+    "station_file": "preprocess/fault_station_tangshan.json",
+    "io_skip": 2
+  },
+  "output": {
+    "directory": "output_tangshan",
+    "export_grid": true,
+    "export_metric": true,
+    "export_medium": true,
+    "chunk_steps": 10,
+    "event": "tangshan"
+  },
+  "parallel": {
+    "process_grid": [1, 1, 1]
+  }
+}

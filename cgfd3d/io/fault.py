@@ -31,32 +31,22 @@ def _orient_2d(var, global_nk: int, global_nj: int, name: str,
             f"{tuple(raw.shape)}"
         )
     dims = tuple(str(d) for d in var.dimensions)
-    if raw.shape == (global_nk, global_nj):
+    if (len(dims) == 2 and _axis_is_k(dims[0])
+            and _axis_is_j(dims[1])):
+        out = raw
+    elif (len(dims) == 2 and _axis_is_j(dims[0])
+          and _axis_is_k(dims[1])):
+        out = raw.t()
+    elif raw.shape == (global_nk, global_nj):
         out = raw
     elif raw.shape == (global_nj, global_nk):
         out = raw.t()
-    elif len(dims) == 2 and _axis_is_k(dims[0]) and _axis_is_j(dims[1]):
-        out = raw
-    elif len(dims) == 2 and _axis_is_j(dims[0]) and _axis_is_k(dims[1]):
-        out = raw.t()
     else:
-        if len(dims) == 2:
-            if raw.shape[0] == global_nk:
-                out = raw
-            elif raw.shape[0] == global_nj:
-                out = raw.t()
-            else:
-                raise ValueError(
-                    f"fault file {path}: variable {name!r} shape "
-                    f"{tuple(raw.shape)} does not match (nk, nj)="
-                    f"({global_nk}, {global_nj})"
-                )
-        else:
-            raise ValueError(
-                f"fault file {path}: variable {name!r} shape "
-                f"{tuple(raw.shape)} does not match (nk, nj)="
-                f"({global_nk}, {global_nj})"
-            )
+        raise ValueError(
+            f"fault file {path}: variable {name!r} shape "
+            f"{tuple(raw.shape)} does not match (nk, nj)="
+            f"({global_nk}, {global_nj})"
+        )
     if out.shape != (global_nk, global_nj):
         raise ValueError(
             f"fault file {path}: variable {name!r} shape "
@@ -75,21 +65,42 @@ def _orient_3plane(var, global_nk: int, global_nj: int, name: str,
             f"{tuple(raw.shape)}"
         )
     dims = tuple(str(d) for d in var.dimensions)
-    # Stored as (3, k, j) or (k, j, 3).
-    if raw.shape == (3, global_nk, global_nj):
-        out = raw
-    elif raw.shape == (global_nk, global_nj, 3):
-        out = raw.permute(2, 0, 1)
-    elif len(dims) == 3 and _axis_is_k(dims[0]) and _axis_is_j(dims[1]):
-        if raw.shape[2] != 3:
-            raise ValueError(
-                f"fault file {path}: variable {name!r} last dimension "
-                f"must be 3, got {raw.shape[2]}"
-            )
-        out = raw.permute(2, 0, 1)
-    else:
-        # Fallback by shape.
-        if raw.shape[0] == 3:
+    # Stored as (3, k, j)/(3, j, k) or (k, j, 3)/(j, k, 3).
+    if len(dims) == 3:
+        d0, d1, d2 = dims
+        if _axis_is_j(d1) and _axis_is_k(d2):
+            if raw.shape[0] != 3:
+                raise ValueError(
+                    f"fault file {path}: variable {name!r} dim {d0!r} "
+                    f"must have length 3, got {raw.shape[0]}"
+                )
+            out = raw.permute(0, 2, 1)
+        elif _axis_is_k(d1) and _axis_is_j(d2):
+            if raw.shape[0] != 3:
+                raise ValueError(
+                    f"fault file {path}: variable {name!r} dim {d0!r} "
+                    f"must have length 3, got {raw.shape[0]}"
+                )
+            out = raw
+        elif _axis_is_k(d0) and _axis_is_j(d1):
+            if raw.shape[2] != 3:
+                raise ValueError(
+                    f"fault file {path}: variable {name!r} last dimension "
+                    f"must be 3, got {raw.shape[2]}"
+                )
+            out = raw.permute(2, 0, 1)
+        elif _axis_is_j(d0) and _axis_is_k(d1):
+            if raw.shape[2] != 3:
+                raise ValueError(
+                    f"fault file {path}: variable {name!r} last dimension "
+                    f"must be 3, got {raw.shape[2]}"
+                )
+            out = raw.permute(2, 1, 0)
+        elif raw.shape == (3, global_nk, global_nj):
+            out = raw
+        elif raw.shape == (global_nk, global_nj, 3):
+            out = raw.permute(2, 0, 1)
+        elif raw.shape[0] == 3:
             out = raw
         elif raw.shape[2] == 3:
             out = raw.permute(2, 0, 1)
@@ -98,6 +109,11 @@ def _orient_3plane(var, global_nk: int, global_nj: int, name: str,
                 f"fault file {path}: variable {name!r} shape "
                 f"{tuple(raw.shape)} cannot be oriented as (3, nk, nj)"
             )
+    else:
+        raise ValueError(
+            f"fault file {path}: variable {name!r} must be 3D, got shape "
+            f"{tuple(raw.shape)}"
+        )
     if out.shape != (3, global_nk, global_nj):
         raise ValueError(
             f"fault file {path}: variable {name!r} shape "
@@ -161,8 +177,13 @@ def write_fault_geometry(path: str, x: torch.Tensor, y: torch.Tensor,
                          vec_n: torch.Tensor = None,
                          vec_m: torch.Tensor = None,
                          vec_l: torch.Tensor = None,
-                         jac: torch.Tensor = None) -> None:
-    """Write a fault-coordinate file with ``(nk, nj)`` arrays."""
+                         jac: torch.Tensor = None,
+                         attrs: Dict[str, object] = None) -> None:
+    """Write a fault-coordinate file with ``(nk, nj)`` arrays.
+
+    ``jac`` is the dimensionless fault-plane area factor such that one grid
+    node owns area ``jac * dh_j * dh_k``.
+    """
     x = torch.as_tensor(x, dtype=torch.float32).cpu()
     y = torch.as_tensor(y, dtype=torch.float32).cpu()
     z = torch.as_tensor(z, dtype=torch.float32).cpu()
@@ -183,6 +204,12 @@ def write_fault_geometry(path: str, x: torch.Tensor, y: torch.Tensor,
         if jac is not None:
             jac = torch.as_tensor(jac, dtype=torch.float32).cpu()
             ds.createVariable("jac", "f4", ("nk", "nj"))[:] = jac.__array__()
+        if attrs:
+            for key, value in attrs.items():
+                if isinstance(value, (bool, int, float, str)):
+                    ds.setncattr(str(key), value)
+                elif value is not None:
+                    ds.setncattr(str(key), str(value))
 
 
 def write_initial_stress(path: str, fields: Dict[str, torch.Tensor],

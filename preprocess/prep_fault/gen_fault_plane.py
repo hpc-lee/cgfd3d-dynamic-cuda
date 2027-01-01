@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import sys
 from pathlib import Path
 from typing import Optional, Sequence
@@ -22,6 +21,11 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from cgfd3d.io.fault import write_fault_geometry, write_initial_stress
+from preprocess.prep_fault.fault_common import (
+    _plane_to_global,
+    compute_plane_metric,
+    compute_stress_and_friction,
+)
 
 _CONFIG_PATH = Path(__file__).resolve().with_name("config.json")
 
@@ -29,10 +33,6 @@ _CONFIG_PATH = Path(__file__).resolve().with_name("config.json")
 def load_config(path: Path) -> dict:
     with open(path, "r", encoding="utf-8") as fh:
         return json.load(fh)
-
-
-def _plane_to_global(value: float, index_base: int, offset: int) -> int:
-    return int(round(float(value))) - int(index_base) + int(offset)
 
 
 def _resolve_path(value: str) -> Path:
@@ -75,100 +75,34 @@ def build_inputs(cfg: dict):
     z_phys = z_phys.expand(nk, nj).to(torch.float32).contiguous()
     x_phys = torch.full((nk, nj), float(fp["x"]), dtype=torch.float32)
 
-    # Initial stress from the three principal stresses and fault strike.
-    Sv = float(st["Sv"])
-    SH = float(st["SH_over_Sv"]) * Sv
-    Sh = float(st["Sh_over_Sv"]) * Sv
-    stress_pri = torch.zeros((3, 3), dtype=torch.float64)
-    stress_pri[0, 0] = -SH
-    stress_pri[1, 1] = -Sv
-    stress_pri[2, 2] = -Sh
-    angle_x = 90.0 + float(st["strike_deg"])
-    theta = math.radians(float(st["SH_azimuth_deg"]) - angle_x)
-    ct, sn = math.cos(theta), math.sin(theta)
-    trans = torch.tensor(
-        [[ct, sn, 0.0], [-sn, ct, 0.0], [0.0, 0.0, 1.0]],
-        dtype=torch.float64,
-    )
-    stress = trans @ stress_pri @ trans.t()
-    vec_n = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float64)
-
-    depth = (-z_phys.to(torch.float64))
-    limit = float(st["depth_scale_limit"])
-    min_frac = float(st["depth_scale_min_fraction"])
-    scale = torch.ones_like(depth)
-    shallow = depth < limit
-    scale[shallow] = torch.clamp(
-        depth[shallow] / limit, min=min_frac
-    )
-
-    # T0 = stress * n, scaled near the free surface.
-    temp = (stress @ vec_n).reshape(1, 1, 3).expand(nk, nj, 3).clone()
-    temp = temp * scale[..., None]
-    tn = (temp * vec_n).sum(dim=-1)
-    ts_vec = temp - tn[..., None] * vec_n
-    ts = torch.sqrt((ts_vec * ts_vec).sum(dim=-1))
-    ts_safe = torch.clamp(ts, min=1.0)
-
-    # Circular nucleation patch with cosine transition on the fault plane.
+    metric = compute_plane_metric(x_phys, y_phys, z_phys, dy, dz)
     base_n = int(nu["center"]["index_base"])
     cj = _plane_to_global(nu["center"]["j"], base_n, j_off)
     ck = _plane_to_global(nu["center"]["k"], base_n, k_off)
-    radius = float(nu["radius"])
-    trans_layers = int(nu["transition_layers"])
-    r2 = radius + trans_layers * dz
-    dist = torch.sqrt(
-        ((jj - cj) * dy) ** 2 + ((kk - ck) * dz) ** 2
-    ).expand(nk, nj)
-    asp = torch.zeros((nk, nj), dtype=torch.float64)
-    asp[dist <= radius] = 1.0
-    trans_mask = (dist > radius) & (dist <= r2)
-    asp[trans_mask] = 0.5 * (
-        torch.cos(
-            (dist[trans_mask] - radius)
-            / (r2 - radius)
-            * math.pi
-        )
-        + 1.0
-    )
-    mu_s_val = float(fr["mu_s"])
-    c0_val = float(fr["c0"])
-    target = (
-        -float(nu["overstress_factor"]) * mu_s_val * tn + c0_val
-    )
-    new_ts = asp * (target - ts) + ts
-    temp_new = tn[..., None] * vec_n + (
-        new_ts / ts_safe
-    )[..., None] * ts_vec
-
-    Tx = temp_new[..., 0].to(torch.float32).contiguous()
-    Ty = temp_new[..., 1].to(torch.float32).contiguous()
-    Tz = temp_new[..., 2].to(torch.float32).contiguous()
-
     base_f = int(fr["slip_region"]["index_base"])
     j1 = _plane_to_global(fr["slip_region"]["j1"], base_f, j_off)
     j2 = _plane_to_global(fr["slip_region"]["j2"], base_f, j_off)
     k1 = _plane_to_global(fr["slip_region"]["k1"], base_f, k_off)
     k2 = _plane_to_global(fr["slip_region"]["k2"], base_f, k_off)
-    if not (0 <= j1 <= j2 < nj and 0 <= k1 <= k2 < nk):
-        raise ValueError(
-            "friction.slip_region falls outside the wavefield grid: "
-            f"j=[{j1},{j2}], k=[{k1},{k2}]"
-        )
-    mu_s = torch.full(
-        (nk, nj), float(fr["locked_mu_s"]), dtype=torch.float32
+    fields = compute_stress_and_friction(
+        z_phys,
+        metric["vec_n"],
+        torch.arange(nj, dtype=torch.float64),
+        torch.arange(nk, dtype=torch.float64),
+        dy,
+        dz,
+        st,
+        fr,
+        nu,
+        cj,
+        ck,
+        (j1, j2, k1, k2),
     )
-    mu_s[k1:k2 + 1, j1:j2 + 1] = torch.tensor(
-        mu_s_val, dtype=torch.float32
+    radius = float(nu["radius"])
+    transition = float(
+        nu.get("transition_distance",
+               int(nu["transition_layers"]) * dz)
     )
-    mu_d = torch.full((nk, nj), float(fr["mu_d"]), dtype=torch.float32)
-    Dc = torch.full((nk, nj), float(fr["dc"]), dtype=torch.float32)
-    C0 = torch.full((nk, nj), c0_val, dtype=torch.float32)
-
-    fields = {
-        "Tx": Tx, "Ty": Ty, "Tz": Tz,
-        "mu_s": mu_s, "mu_d": mu_d, "Dc": Dc, "C0": C0,
-    }
 
     base_s = int(fp.get("station_index_base", 1))
     stations = []
@@ -184,9 +118,9 @@ def build_inputs(cfg: dict):
         "slip_region_global": [j1, j2, k1, k2],
         "nucleation_center_global": [cj, ck],
         "nucleation_radius_m": radius,
-        "nucleation_transition_m": r2 - radius,
+        "nucleation_transition_m": transition,
     }
-    return x_phys, y_phys, z_phys, fields, station_doc, meta
+    return x_phys, y_phys, z_phys, fields, station_doc, meta, metric
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -221,8 +155,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     out.mkdir(parents=True, exist_ok=True)
     station_path.parent.mkdir(parents=True, exist_ok=True)
-    x, y, z, fields, stations, meta = build_inputs(cfg)
-    write_fault_geometry(out / "fault_coord_1.nc", x, y, z)
+    x, y, z, fields, stations, meta, metric = build_inputs(cfg)
+    write_fault_geometry(
+        out / "fault_coord_1.nc", x, y, z,
+        vec_n=metric["vec_n"], vec_m=metric["vec_m"],
+        vec_l=metric["vec_l"], jac=metric["jac"],
+    )
     write_initial_stress(out / "init_stress_1.nc", fields, x, y, z)
     with open(station_path, "w", encoding="utf-8") as fh:
         json.dump(stations, fh, indent=2)
