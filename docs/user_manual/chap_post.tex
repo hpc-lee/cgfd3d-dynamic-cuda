@@ -106,7 +106,10 @@ files and return plot-ready arrays or figures.  Common entry points:
   \item \texttt{post.draw\_seismo\_recv}: plot station seismograms;
   \item \texttt{post.draw\_fault}, \texttt{post.draw\_fault\_stations},
         \texttt{post.moment\_rate}, \texttt{post.draw\_pgvad}: plot
-        dynamic-fault fields, stations, moment rate and free-surface PGV.
+        dynamic-fault fields, stations, moment rate and free-surface PGV;
+  \item \texttt{post.creat\_source\_info}, \texttt{post.creat\_value\_file},
+        \texttt{post.src\_export}, \texttt{post.convsrc\_latlon2cart}: export
+        subfault sources from fault outputs in wavefield coordinates.
 \end{itemize}
 
 Example usage from a Python script or interactive shell:
@@ -260,6 +263,49 @@ from \texttt{grid.fault\_interval} for the dimensionless new \texttt{jac}.
 The moment-rate calculation uses \texttt{dh = grid.fault\_interval} and
 $\mu=\rho V_s^2$ from a homogeneous medium configuration (or explicit
 \texttt{rho}/\texttt{vs} arguments).
+
+\section{Coordinate transforms and source export}
+
+Plane-wavefield and fault coordinates are handled by \texttt{cgfd3d.coords}:
+\texttt{ll2utm} and \texttt{utm2ll} take an ellipsoid name and UTM zone;
+\texttt{utm2local} and \texttt{local2utm} take the reference UTM point and
+strike azimuth; \texttt{local2grid} and \texttt{grid2local} take the
+wavefield-grid origin UTM coordinates and grid azimuth.  The local and grid
+frames use the local/grid $y$ axis along the given azimuth and the $x$ axis
+along azimuth$+90^\circ$; $z$ is the signed elevation relative to the free
+surface (negative below it), matching the solver grid.  Strikes $S$ and
+$S+180^\circ$ describe the same physical trace and return the same UTM point
+after a round trip, while flipping the hanging-wall side.  Configurations may
+declare the wavefield frame with
+\texttt{"grid": \{"origin": \{"utm\_x": 0, "utm\_y": 0, "azimuth": 0\}\}}
+(default all zero, which leaves fault-local coordinates unchanged).
+
+Fault geometry files record the frame used for the stress and slip
+components in attributes \texttt{ref\_utmx0}, \texttt{ref\_utmy0},
+\texttt{utm\_zone}, \texttt{utm\_ellipsoid}, \texttt{strike\_estimate\_deg},
+\texttt{dip\_azimuth\_deg}, \texttt{x\_axis\_azimuth\_deg} and
+\texttt{trace\_order}.  For the default Tangshan case the generator prints
+the strike $S$, dip azimuth and hanging-wall side ($+x$ for
+\texttt{dip\_direction\_sign = +1}).
+
+The one-step source export functions
+\texttt{post.creat\_source\_info}, \texttt{post.creat\_value\_file},
+\texttt{post.src\_export} and \texttt{post.convsrc\_latlon2cart} read
+\texttt{fault\_i*.nc}, \texttt{fault\_coord\_*.nc} and
+\texttt{init\_stress\_*.nc}.  Subfault slip rate is the block mean of
+$\sqrt{V_{s1}^2+V_{s2}^2}$ per output frame; area is the block sum of
+$\mathrm{jac}\,dh^2$; rake is
+$\operatorname{atan2}(\overline{\mathrm{Slip2}},\overline{\mathrm{Slip1}})$
+from cumulative slip; rupture time is the earliest positive
+\texttt{Init\_t0} in the block and \texttt{t\_start} equals that rupture
+time, with the discrete STF starting at the rupture frame (no pre-rupture
+zero padding).  The shear modulus $\mu$ is taken from the configured medium
+(homogeneous $\rho V_s^2$, or the block-averaged exported \texttt{mu} for
+non-homogeneous media).  Output consists of a high-precision legacy
+\texttt{.src} file, a JSON source in the \texttt{cgfd3d} \texttt{source.json}
+schema with wavefield-grid coordinates, and a sidecar lat/lon JSON for
+auxiliary geographic metadata.  The export validates that all subfault
+centers lie inside the wavefield grid bounds.
 
 \section{Notes on output conventions}
 

@@ -12,6 +12,7 @@ current names work.
 from __future__ import annotations
 
 import glob
+import json
 import math
 import os
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -891,58 +892,510 @@ def calculateMw(parfnm: Optional[str] = None, output_dir: Optional[str] = None,
     return {"M0": M0, "Mw": Mw, "sum_D": sum_D, "max_D": max_D}
 
 
+def _resolve_cfg_path(parfnm: str, value: str) -> str:
+    if os.path.isabs(value) or os.path.exists(value):
+        return value
+    from pathlib import Path
+    cfg_dir = Path(parfnm).resolve().parent
+    for base in (Path.cwd(), cfg_dir, cfg_dir.parent):
+        cand = base / value
+        if cand.exists():
+            return str(cand)
+    return value
+
+
+def _read_fault_geometry_native(path: str):
+    with Dataset(path, "r") as ds:
+        ds.set_auto_mask(False)
+        attrs = {name: ds.getncattr(name) for name in ds.ncattrs()}
+        out = {}
+        for name in ("x", "y", "z", "jac", "vec_m", "vec_l", "vec_n"):
+            if name in ds.variables:
+                out[name] = np.asarray(
+                    ds.variables[name][:], dtype=np.float64
+                )
+    return out, attrs
+
+
+def _subfault_blocks(j1, j2, k1, k2, bs_j, bs_k):
+    blocks = []
+    for js in range(j1, j2 + 1, bs_j):
+        je = min(j2, js + bs_j - 1)
+        for ks in range(k1, k2 + 1, bs_k):
+            ke = min(k2, ks + bs_k - 1)
+            blocks.append((js, je, ks, ke))
+    return blocks
+
+
+def _subfault_mu(cfg, output_dir, fault_file, blocks, box):
+    medium = cfg.medium
+    if str(medium.input) == "homogeneous" and medium.homogeneous:
+        hom = medium.homogeneous
+        if "rho" in hom and "vs" in hom:
+            return np.full(
+                len(blocks), float(hom["rho"]) * float(hom["vs"]) ** 2,
+                dtype=np.float64,
+            )
+    # Non-homogeneous media: average the exported mu on the fault plane.
+    media_file = os.path.join(output_dir, "media_px0_py0_pz0.nc")
+    if not os.path.exists(media_file):
+        cands = sorted(glob.glob(os.path.join(output_dir, "media_px*.nc")))
+        if not cands:
+            raise ValueError(
+                "creat_source_info: non-homogeneous medium needs exported "
+                f"media file in {output_dir}"
+            )
+        media_file = cands[0]
+    with Dataset(fault_file, "r") as ds:
+        idx = int(np.asarray(ds.getncattr("fault_index")).reshape(-1)[0]) \
+            if "fault_index" in ds.ncattrs() else 0
+    with Dataset(media_file, "r") as ds:
+        ds.set_auto_mask(False)
+        name = _var_name(ds, "mu")
+        mu_plane = np.asarray(ds.variables[name][:, :, idx], dtype=np.float64)
+    j1, j2, k1, k2 = box
+    out = np.empty(len(blocks), dtype=np.float64)
+    for ib, (js, je, ks, ke) in enumerate(blocks):
+        out[ib] = float(np.mean(mu_plane[ks:ke + 1, js:je + 1]))
+    return out
+
+
+def _fault_to_grid_and_ll(x_l, y_l, z_l, attrs, cfg):
+    from cgfd3d.coords import local2grid, local2utm, utm2ll
+    gx0, gy0 = float(cfg.grid.origin_utm[0]), float(cfg.grid.origin_utm[1])
+    gaz = float(cfg.grid.azimuth)
+    has_local = all(
+        k in attrs for k in (
+            "ref_utmx0", "ref_utmy0", "strike_estimate_deg"
+        )
+    )
+    if abs(gx0) < 1e-12 and abs(gy0) < 1e-12 and abs(gaz) < 1e-12:
+        # Default grid.origin=(0,0,0): wavefield coordinates are the fault
+        # local coordinates unchanged.
+        gx, gy, gz = x_l, y_l, z_l
+    elif has_local:
+        gx, gy, gz = local2grid(
+            x_l, y_l, z_l, gx0, gy0, gaz,
+            local_origin_utm_x=float(attrs["ref_utmx0"]),
+            local_origin_utm_y=float(attrs["ref_utmy0"]),
+            local_strike_deg=float(attrs["strike_estimate_deg"]),
+        )
+    else:
+        gx, gy, gz = local2grid(x_l, y_l, z_l, gx0, gy0, gaz)
+    lat = lon = utm_x = utm_y = None
+    if has_local:
+        utm_x, utm_y = local2utm(
+            x_l, y_l,
+            float(attrs["ref_utmx0"]), float(attrs["ref_utmy0"]),
+            float(attrs["strike_estimate_deg"]),
+        )
+        zone = int(attrs.get("utm_zone", 50))
+        ellipsoid = str(attrs.get("utm_ellipsoid", "bessel1841"))
+        lat, lon = utm2ll(utm_x, utm_y, zone, ellipsoid)
+    return gx, gy, gz, lat, lon, utm_x, utm_y
+
+
+def _wavefield_grid_bounds(cfg, geo, attrs):
+    shape = cfg.grid.shape
+    nx = int(shape[0])
+    x_axis = cfg.fault.x_index
+    if x_axis:
+        x_index = int(x_axis[0])
+    else:
+        x_index = int(attrs.get("fault_index", 0))
+    dh = float(cfg.grid.fault_interval)
+    x = np.asarray(geo["x"], dtype=np.float64)
+    y = np.asarray(geo["y"], dtype=np.float64)
+    z = np.asarray(geo["z"], dtype=np.float64)
+    xmin = float(x.min()) + (0 - x_index) * dh
+    xmax = float(x.max()) + (nx - 1 - x_index) * dh
+    return {
+        "x": (xmin, xmax),
+        "y": (float(y.min()), float(y.max())),
+        "z": (float(z.min()), float(z.max())),
+    }
+
+
 def creat_source_info(parfnm: str, output_dir: Optional[str] = None,
-                      fault_id: int = 1, skip_it: int = 3,
+                      fault_id: int = 1,
+                      subfault_strike_points: int = 10,
+                      subfault_dip_points: int = 10,
+                      time_length: Optional[float] = None,
                       mat_path: Optional[str] = None):
-    """Port of ``creat_source_info.m``: collect rake/rate time history."""
+    """Build subfault source information from fault output + geometry.
+
+    One-step replacement for the legacy ``creat_source_info.m`` +
+    ``creat_value_file.m`` pair.  It reads ``fault_i*.nc``,
+    ``fault_coord_*.nc`` and ``init_stress_*.nc`` and computes:
+
+    * subfault slip rate: spatial block mean of sqrt(Vs1^2+Vs2^2) per frame;
+    * subfault area: sum of ``jac * dh^2`` over the block;
+    * rake: ``atan2(mean(Slip2), mean(Slip1))`` from cumulative slip;
+    * rupture time: earliest positive ``Init_t0`` in the block;
+    * location: wavefield-grid coordinates from ``grid.origin`` (and
+      ``fault_coord`` frame attributes), with lat/lon as auxiliary fields.
+
+    The returned dictionary is also suitable for :func:`src_export`.
+    """
+    from cgfd3d.coords import local2utm, utm2ll
     cfg = load_config(str(parfnm))
+    if cfg.fault is None:
+        raise ValueError("creat_source_info: configuration has no fault")
     out = _resolve_output_dir(parfnm, output_dir)
-    nt = fault_num_time(out, fault_id)
-    X, Y, Z = gather_fault_coord(out, fault_id)
-    sl_j, sl_k = _box_slices(cfg, fault_id, X.shape)
-    npt_j = sl_j.stop - sl_j.start
-    npt_k = sl_k.stop - sl_k.start
-    num_out_tdim = int(nt // skip_it)
-    dyn_rake = np.zeros((npt_j, npt_k, num_out_tdim), dtype=np.float64)
-    dyn_rate = np.zeros((npt_j, npt_k, num_out_tdim), dtype=np.float64)
-    dyn_tdim = np.zeros((num_out_tdim,), dtype=np.float64)
-    it_out = 0
-    for it in range(1, nt + 1, int(skip_it)):
-        if it_out >= num_out_tdim:
-            break
-        vs1, t = gather_fault_1tlay(out, it, "Vs1")
-        vs2, _ = gather_fault_1tlay(out, it, "Vs2")
-        vs1f = vs1[sl_j, sl_k]
-        vs2f = vs2[sl_j, sl_k]
-        vsabs = np.sqrt(vs1f ** 2 + vs2f ** 2)
-        rake = np.degrees(np.arctan2(vs2f, vs1f))
-        dyn_rake[:, :, it_out] = rake
-        dyn_rate[:, :, it_out] = vsabs
-        dyn_tdim[it_out] = t
-        it_out += 1
-    if it_out < num_out_tdim:
-        dyn_rake = dyn_rake[:, :, :it_out]
-        dyn_rate = dyn_rate[:, :, :it_out]
-        dyn_tdim = dyn_tdim[:it_out]
-    t0 = gather_fault_notime(out, "Init_t0", fault_id=fault_id)
-    dyn_t0 = t0[sl_j, sl_k]
+    fid = int(fault_id)
+    geom_dir = _resolve_cfg_path(
+        str(parfnm), cfg.fault.geometry_directory or "preprocess/fault_plane"
+    )
+    geom_path = os.path.join(geom_dir, f"fault_coord_{fid}.nc")
+    stress_path = os.path.join(
+        _resolve_cfg_path(
+            str(parfnm),
+            cfg.fault.initial_stress_directory or geom_dir,
+        ),
+        f"init_stress_{fid}.nc",
+    )
+    if not os.path.exists(geom_path):
+        raise FileNotFoundError(f"fault geometry not found: {geom_path}")
+    if not os.path.exists(stress_path):
+        raise FileNotFoundError(f"initial stress not found: {stress_path}")
+    # Validate/read init_stress (active subfaults are still selected by t0).
+    with Dataset(stress_path, "r") as ds:
+        ds.set_auto_mask(False)
+        for key in ("mu_s", "mu_d", "Dc"):
+            if key not in ds.variables:
+                raise ValueError(
+                    f"init_stress file {stress_path} is missing {key!r}"
+                )
+    fault_file = _find_fault_file(out, fid)
+    geo, attrs = _read_fault_geometry_native(geom_path)
+    boxes = cfg.fault.grid
+    box = boxes[fid - 1] if isinstance(boxes[0], (list, tuple)) else boxes
+    j1, j2, k1, k2 = [int(v) for v in box]
+    bs_j = max(1, int(subfault_strike_points))
+    bs_k = max(1, int(subfault_dip_points))
+    blocks = _subfault_blocks(j1, j2, k1, k2, bs_j, bs_k)
+    mu_blocks = _subfault_mu(cfg, out, fault_file, blocks, box)
+    dh = float(cfg.grid.fault_interval)
+    if dh <= 0.0:
+        raise ValueError("grid.fault_interval must be positive")
+
+    with Dataset(fault_file, "r") as ds:
+        ds.set_auto_mask(False)
+        time = np.asarray(ds.variables["time"][:], dtype=np.float64).reshape(-1)
+        if time.size < 2:
+            raise ValueError(
+                f"fault output {fault_file} needs at least two time frames"
+            )
+        dtime = np.diff(time)
+        if np.any(dtime <= 0.0):
+            raise ValueError(f"fault output {fault_file}: time not increasing")
+        if np.max(np.abs(dtime - dtime[0])) > 1.0e-4 * max(1.0, dtime[0]):
+            raise ValueError(
+                f"fault output {fault_file}: non-uniform time spacing"
+            )
+        stf_dt = float(np.median(dtime))
+        nt = int(time.size)
+        v_vs1 = ds.variables[_var_name(ds, "Vs1")]
+        v_vs2 = ds.variables[_var_name(ds, "Vs2")]
+        v_s1 = ds.variables[_var_name(ds, "Slip1")]
+        v_s2 = ds.variables[_var_name(ds, "Slip2")]
+        v_it0 = ds.variables[_var_name(ds, "Init_t0")]
+        # Check dimensions are (time, k, j) via sizes.
+        init_t0 = np.asarray(v_it0[k1:k2 + 1, j1:j2 + 1], dtype=np.float64)
+        slip1_f = np.asarray(v_s1[-1, k1:k2 + 1, j1:j2 + 1], dtype=np.float64)
+        slip2_f = np.asarray(v_s2[-1, k1:k2 + 1, j1:j2 + 1], dtype=np.float64)
+        nblk = len(blocks)
+        rate_frames = np.zeros((nblk, nt), dtype=np.float64)
+        bx_j0, bx_k0 = j1, k1
+        for it in range(nt):
+            a1 = np.asarray(
+                v_vs1[it, k1:k2 + 1, j1:j2 + 1], dtype=np.float64
+            )
+            a2 = np.asarray(
+                v_vs2[it, k1:k2 + 1, j1:j2 + 1], dtype=np.float64
+            )
+            rmap = np.hypot(a1, a2)
+            for ib, (js, je, ks, ke) in enumerate(blocks):
+                rate_frames[ib, it] = float(np.mean(
+                    rmap[ks - bx_k0:ke - bx_k0 + 1,
+                         js - bx_j0:je - bx_j0 + 1]
+                ))
+
+    # Block cumulative slip means -> rake, area sum -> jac*dh^2.
+    rake_all = np.zeros(nblk, dtype=np.float64)
+    area_all = np.zeros(nblk, dtype=np.float64)
+    jac = np.asarray(geo["jac"], dtype=np.float64)
+    for ib, (js, je, ks, ke) in enumerate(blocks):
+        s1b = float(np.mean(
+            slip1_f[ks - k1:ke - k1 + 1, js - j1:je - j1 + 1]
+        ))
+        s2b = float(np.mean(
+            slip2_f[ks - k1:ke - k1 + 1, js - j1:je - j1 + 1]
+        ))
+        rake_all[ib] = math.degrees(math.atan2(s2b, s1b))
+        area_all[ib] = float(np.sum(
+            jac[ks:ke + 1, js:je + 1]
+        )) * dh * dh
+
+    # Select active subfaults and build STF starting at rupture time.
+    records = []
+    max_post = 0
+    for ib, (js, je, ks, ke) in enumerate(blocks):
+        sub_t0 = init_t0[ks - k1:ke - k1 + 1, js - j1:je - j1 + 1]
+        pos = sub_t0[sub_t0 > 0.0]
+        if pos.size == 0:
+            continue
+        t0 = float(np.min(pos))
+        start_idx = int(np.searchsorted(time, t0 - 1.0e-6, side="left"))
+        if start_idx >= nt:
+            # Rupture time is beyond the last stored frame; no STF data.
+            continue
+        max_post = max(max_post, nt - start_idx)
+        records.append((ib, js, je, ks, ke, t0, start_idx))
+    if not records:
+        raise ValueError("no active ruptured subfaults found in fault output")
+    stf_nt = max_post
+    if time_length is not None:
+        lim = int(math.floor(float(time_length) / stf_dt))
+        if lim < 1:
+            raise ValueError(
+                f"time_length={time_length} shorter than stf_dt={stf_dt}"
+            )
+        stf_nt = min(stf_nt, lim)
+    nsrc = len(records)
+    x_grid = np.zeros(nsrc, dtype=np.float64)
+    y_grid = np.zeros(nsrc, dtype=np.float64)
+    z_grid = np.zeros(nsrc, dtype=np.float64)
+    x_local = np.zeros(nsrc, dtype=np.float64)
+    y_local = np.zeros(nsrc, dtype=np.float64)
+    z_local = np.zeros(nsrc, dtype=np.float64)
+    lat = np.full(nsrc, np.nan, dtype=np.float64)
+    lon = np.full(nsrc, np.nan, dtype=np.float64)
+    utm_x = np.full(nsrc, np.nan, dtype=np.float64)
+    utm_y = np.full(nsrc, np.nan, dtype=np.float64)
+    xc, yc, zc = np.zeros(nsrc), np.zeros(nsrc), np.zeros(nsrc)
+    tstart = np.zeros(nsrc, dtype=np.float64)
+    strike = np.zeros(nsrc, dtype=np.float64)
+    dip = np.zeros(nsrc, dtype=np.float64)
+    rake = np.zeros(nsrc, dtype=np.float64)
+    mu = np.zeros(nsrc, dtype=np.float64)
+    area = np.zeros(nsrc, dtype=np.float64)
+    rate = np.zeros((stf_nt, nsrc), dtype=np.float64)
+    vec_m = geo["vec_m"]
+    vec_l = geo["vec_l"]
+    strike_ref = float(attrs.get("strike_estimate_deg", 0.0))
+    for isrc, (ib, js, je, ks, ke, t0, start_idx) in enumerate(records):
+        jc = (js + je) // 2
+        kc = (ks + ke) // 2
+        xl = float(geo["x"][kc, jc])
+        yl = float(geo["y"][kc, jc])
+        zl = float(geo["z"][kc, jc])
+        gx, gy, gz, la, lo, ux, uy = _fault_to_grid_and_ll(
+            xl, yl, zl, attrs, cfg
+        )
+        x_local[isrc], y_local[isrc], z_local[isrc] = xl, yl, zl
+        x_grid[isrc], y_grid[isrc], z_grid[isrc] = gx, gy, gz
+        lat[isrc], lon[isrc], utm_x[isrc], utm_y[isrc] = la, lo, ux, uy
+        xc[isrc], yc[isrc], zc[isrc] = jc, kc, 0.0
+        mx = float(vec_m[0, kc, jc])
+        my = float(vec_m[1, kc, jc])
+        lx = float(vec_l[0, kc, jc])
+        ly = float(vec_l[1, kc, jc])
+        lz = float(vec_l[2, kc, jc])
+        stk_loc = 90.0 - math.degrees(math.atan2(my, mx))
+        strike[isrc] = stk_loc + strike_ref
+        dip[isrc] = math.degrees(math.atan2(lz, math.hypot(lx, ly)))
+        tstart[isrc] = t0
+        rake[isrc] = rake_all[ib]
+        mu[isrc] = mu_blocks[ib]
+        area[isrc] = area_all[ib]
+        avail = min(stf_nt, nt - start_idx)
+        rate[:avail, isrc] = rate_frames[ib, start_idx:start_idx + avail]
+
+    # Convert wavefield grid centers to lat/lon for auxiliary metadata even
+    # when the default grid.origin=(0,0,0) left grid coords as local coords.
+    with Dataset(geom_path, "r") as ds:
+        attrs = {n: ds.getncattr(n) for n in ds.ncattrs()}
+    bounds = _wavefield_grid_bounds(cfg, geo, attrs)
+    if not (
+        np.all(x_grid >= bounds["x"][0] - 1e-6)
+        and np.all(x_grid <= bounds["x"][1] + 1e-6)
+        and np.all(y_grid >= bounds["y"][0] - 1e-6)
+        and np.all(y_grid <= bounds["y"][1] + 1e-6)
+        and np.all(z_grid >= bounds["z"][0] - 1e-6)
+        and np.all(z_grid <= bounds["z"][1] + 1e-6)
+    ):
+        raise ValueError(
+            "subfault centers fall outside the wavefield grid bounds: "
+            f"x=[{x_grid.min():.1f},{x_grid.max():.1f}] vs {bounds['x']}, "
+            f"y=[{y_grid.min():.1f},{y_grid.max():.1f}] vs {bounds['y']}, "
+            f"z=[{z_grid.min():.1f},{z_grid.max():.1f}] vs {bounds['z']}"
+        )
+    # Ensure lat/lon auxiliary values exist for Tangshan-style frames.
+    has_local_attrs = all(
+        k in attrs for k in ("ref_utmx0", "ref_utmy0", "strike_estimate_deg")
+    )
+    if has_local_attrs and np.any(~np.isfinite(lat)):
+        z = int(attrs.get("utm_zone", 50))
+        ell = str(attrs.get("utm_ellipsoid", "bessel1841"))
+        utm_x, utm_y = local2utm(
+            x_local, y_local,
+            float(attrs["ref_utmx0"]), float(attrs["ref_utmy0"]),
+            float(attrs["strike_estimate_deg"]),
+        )
+        lat, lon = utm2ll(utm_x, utm_y, z, ell)
+    event = cfg.output.event or "source"
+    info = {
+        "event": event,
+        "number_of_source": nsrc,
+        "stf_nt": stf_nt,
+        "stf_dt": stf_dt,
+        "t_start": tstart,
+        "x_coord": x_grid,
+        "y_coord": y_grid,
+        "z_coord": z_grid,
+        "x_local": x_local,
+        "y_local": y_local,
+        "z_local": z_local,
+        "latitude": lat,
+        "longitude": lon,
+        "utm_x": utm_x,
+        "utm_y": utm_y,
+        "strike": strike,
+        "dip": dip,
+        "rake": rake,
+        "mu": mu,
+        "D": rate,
+        "A": area,
+        "grid_bounds": bounds,
+        "attrs": attrs,
+        "blocks": blocks,
+        "selected": records,
+    }
     if mat_path:
         try:
             from scipy.io import savemat
             savemat(
                 mat_path,
-                {"dyn_rake": dyn_rake, "dyn_rate": dyn_rate,
-                 "dyn_tdim": dyn_tdim, "dyn_t0": dyn_t0},
+                {k: info[k] for k in (
+                    "x_coord", "y_coord", "z_coord", "t_start",
+                    "strike", "dip", "rake", "mu", "D", "A"
+                )},
             )
         except Exception:
-            np.savez(
-                mat_path, dyn_rake=dyn_rake, dyn_rate=dyn_rate,
-                dyn_tdim=dyn_tdim, dyn_t0=dyn_t0,
-            )
-    return {
-        "dyn_rake": dyn_rake, "dyn_rate": dyn_rate,
-        "dyn_tdim": dyn_tdim, "dyn_t0": dyn_t0,
+            pass
+    return info
+
+
+def creat_value_file(parfnm: str, output_dir: Optional[str] = None,
+                     fault_id: int = 1,
+                     src_path: Optional[str] = None,
+                     json_path: Optional[str] = None,
+                     latlon_path: Optional[str] = None,
+                     subfault_strike_points: int = 10,
+                     subfault_dip_points: int = 10,
+                     time_length: Optional[float] = None):
+    """One-step source export from fault output/geometry/init-stress files.
+
+    Writes a wavefield-coordinate JSON source (schema read by
+    :mod:`cgfd3d.io.source`), a legacy-format ``.src`` file with high
+    precision formatting, and an auxiliary lat/lon sidecar JSON.
+    """
+    cfg = load_config(str(parfnm))
+    out = _resolve_output_dir(parfnm, output_dir)
+    info = creat_source_info(
+        parfnm, out, fault_id=fault_id,
+        subfault_strike_points=subfault_strike_points,
+        subfault_dip_points=subfault_dip_points,
+        time_length=time_length,
+    )
+    event = info["event"]
+    if src_path is None:
+        src_path = os.path.join(out, f"{event}_source.src")
+    if json_path is None:
+        json_path = os.path.join(out, f"{event}_source.json")
+    if latlon_path is None:
+        latlon_path = os.path.splitext(json_path)[0] + ".latlon.json"
+    nsrc = int(info["number_of_source"])
+    stf_nt = int(info["stf_nt"])
+    stf_dt = float(info["stf_dt"])
+    # Build the source JSON (cgfd3d source.json schema).
+    sources = []
+    for i in range(nsrc):
+        def fill(v):
+            return [float(v)] * stf_nt
+        sources.append({
+            "x": float(info["x_coord"][i]),
+            "y": float(info["y_coord"][i]),
+            "z": float(info["z_coord"][i]),
+            "tstart": float(info["t_start"][i]),
+            "samples": {
+                "strike": fill(info["strike"][i]),
+                "dip": fill(info["dip"][i]),
+                "rake": fill(info["rake"][i]),
+                "mu": fill(info["mu"][i]),
+                "D": [float(v) for v in info["D"][:, i]],
+                "A": fill(info["A"][i]),
+            },
+        })
+    raw = {
+        "event": event,
+        "coordinate_type": "physical",
+        "mechanism": "moment",
+        "mechanism_type": 1,
+        "stf": {"type": "discrete", "dt": stf_dt, "nt": stf_nt},
+        "sources": sources,
     }
+    os.makedirs(os.path.dirname(json_path) or ".", exist_ok=True)
+    with open(json_path, "w", encoding="utf-8") as fh:
+        json.dump(raw, fh, indent=2)
+        fh.write("\n")
+    # Build legacy src_export dictionary and write .src.
+    src = {
+        "evtnm": event,
+        "number_of_source": nsrc,
+        "stf_is_discrete": 1,
+        "stf_dt": stf_dt,
+        "stf_nt": stf_nt,
+        "cmp_fi_mij": 2,
+        "mechansim_type": 1,
+        "loc_coord_type": 1,
+        "loc_3dim": 0,
+        "x_coord": info["x_coord"],
+        "y_coord": info["y_coord"],
+        "z_coord": info["z_coord"],
+        "t_start": info["t_start"],
+        "strike": np.tile(info["strike"][None, :], (stf_nt, 1)),
+        "dip": np.tile(info["dip"][None, :], (stf_nt, 1)),
+        "rake": np.tile(info["rake"][None, :], (stf_nt, 1)),
+        "mu": np.tile(info["mu"][None, :], (stf_nt, 1)),
+        "D": info["D"],
+        "A": np.tile(info["A"][None, :], (stf_nt, 1)),
+    }
+    src_export(src_path, src)
+    # Auxiliary geographic metadata sidecar.
+    def _opt_floats(arr):
+        return [
+            float(v) if np.isfinite(v) else None for v in arr
+        ]
+    sidecar = {
+        "event": event,
+        "latitude": _opt_floats(info["latitude"]),
+        "longitude": _opt_floats(info["longitude"]),
+        "utm_x": _opt_floats(info["utm_x"]),
+        "utm_y": _opt_floats(info["utm_y"]),
+        "grid_x": [float(v) for v in info["x_coord"]],
+        "grid_y": [float(v) for v in info["y_coord"]],
+        "grid_z": [float(v) for v in info["z_coord"]],
+        "grid_bounds": info["grid_bounds"],
+    }
+    with open(latlon_path, "w", encoding="utf-8") as fh:
+        json.dump(sidecar, fh, indent=2)
+        fh.write("\n")
+    info["src_path"] = src_path
+    info["json_path"] = json_path
+    info["latlon_path"] = latlon_path
+    return info
 
 
 def _fmt_g(value):
@@ -951,7 +1404,8 @@ def _fmt_g(value):
     v = float(value)
     if v == 0.0:
         return "0"
-    return f"{v:g}"
+    # Full double precision (legacy MATLAB used %g = 6 significant digits).
+    return format(v, ".15g")
 
 
 def src_export(fnm_ou: str, src: Dict[str, Any]) -> None:
@@ -1093,7 +1547,13 @@ def convsrc_latlon2cart(src_in: str, src_out: str,
                         fault_config: Optional[str] = None,
                         ref_lat0: Optional[float] = None,
                         ref_lon0: Optional[float] = None):
-    """Port of ``convsrc_latlon2cart.m``: local cartesian source export."""
+    """Port of ``convsrc_latlon2cart.m`` with optional wavefield-grid output.
+
+    Lat/lon source positions are projected to UTM and converted to the local
+    fault frame.  When ``parfnm`` is given and its ``grid.origin`` is
+    non-default, the local coordinates are further transformed to the
+    wavefield grid frame with :func:`cgfd3d.coords.local2grid`.
+    """
     if fault_config is None:
         fault_config = "preprocess/prep_fault/tangshan_config.json"
     import json
@@ -1102,8 +1562,10 @@ def convsrc_latlon2cart(src_in: str, src_out: str,
     repo = Path(__file__).resolve().parent.parent
     if str(repo) not in sys.path:
         sys.path.insert(0, str(repo))
+    from cgfd3d.config import load_config
+    from cgfd3d.coords import ll2utm, local2grid, utm2local
     from preprocess.prep_fault.gen_fault_tangshan import (
-        _read_strike_trace, _resolve_path, utm_forward,
+        _read_strike_trace, _resolve_path,
     )
     cfg = json.load(open(fault_config, "r", encoding="utf-8")) \
         if fault_config else {}
@@ -1120,15 +1582,36 @@ def convsrc_latlon2cart(src_in: str, src_out: str,
     ellipsoid = str(cfg.get("surface", {}).get(
         "utm_ellipsoid", "bessel1841"
     ))
-    utmx0, utmy0 = utm_forward(
+    strike_estimate = float(cfg.get("surface", {}).get(
+        "strike_estimate_deg", 220.0
+    ))
+    utmx0, utmy0 = ll2utm(
         np.asarray([ref_lat0]), np.asarray([ref_lon0]), zone, ellipsoid
     )
     ref_utmx0, ref_utmy0 = float(utmx0[0]), float(utmy0[0])
     src = _parse_src(src_in)
     ft_lon = np.asarray(src["x_coord"], dtype=np.float64)
     ft_lat = np.asarray(src["y_coord"], dtype=np.float64)
-    fx, fy = utm_forward(ft_lat, ft_lon, zone, ellipsoid)
-    src["x_coord"] = fx - ref_utmx0
-    src["y_coord"] = fy - ref_utmy0
+    fx, fy = ll2utm(ft_lat, ft_lon, zone, ellipsoid)
+    lx, ly = utm2local(fx, fy, ref_utmx0, ref_utmy0, strike_estimate)
+    gx, gy = lx, ly
+    if parfnm is not None and os.path.isfile(str(parfnm)):
+        sim_cfg = load_config(str(parfnm))
+        gx0, gy0 = (
+            float(sim_cfg.grid.origin_utm[0]),
+            float(sim_cfg.grid.origin_utm[1]),
+        )
+        gaz = float(sim_cfg.grid.azimuth)
+        if abs(gx0) > 1.0e-12 or abs(gy0) > 1.0e-12 or abs(gaz) > 1.0e-12:
+            z = np.asarray(src.get("z_coord", np.zeros_like(lx)),
+                           dtype=np.float64)
+            gx, gy, _ = local2grid(
+                lx, ly, z, gx0, gy0, gaz,
+                local_origin_utm_x=ref_utmx0,
+                local_origin_utm_y=ref_utmy0,
+                local_strike_deg=strike_estimate,
+            )
+    src["x_coord"] = np.asarray(gx, dtype=np.float64)
+    src["y_coord"] = np.asarray(gy, dtype=np.float64)
     src_export(src_out, src)
     return src

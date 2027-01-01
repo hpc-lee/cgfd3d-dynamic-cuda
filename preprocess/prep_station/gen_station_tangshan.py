@@ -23,11 +23,11 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from cgfd3d.coords import ll2utm, utm2local
 from preprocess.prep_fault.gen_fault_tangshan import (
     _read_strike_trace,
     _resolve_path,
     load_config,
-    utm_forward,
 )
 
 _CONFIG_PATH = (
@@ -45,15 +45,10 @@ def _trace_local_coords(cfg: dict):
     lons, lats = _read_strike_trace(_resolve_path(sf["strike_file"]))
     zone = int(math.floor((lons[0] + 180.0) / 6.0)) + 1
     ellipsoid = str(sf.get("utm_ellipsoid", "bessel1841"))
-    utmx, utmy = utm_forward(lats, lons, zone, ellipsoid)
+    utmx, utmy = ll2utm(lats, lons, zone, ellipsoid)
     strike_estimate = float(sf["strike_estimate_deg"])
     refx, refy = float(utmx[0]), float(utmy[0])
-    rot = math.radians(-strike_estimate)
-    cr, sr = math.cos(rot), math.sin(rot)
-    relx = utmx - refx
-    rely = utmy - refy
-    local_x = cr * relx + sr * rely
-    local_y = -sr * relx + cr * rely
+    local_x, local_y = utm2local(utmx, utmy, refx, refy, strike_estimate)
     return local_x, local_y, lons, lats, utmx, utmy, zone, ellipsoid
 
 

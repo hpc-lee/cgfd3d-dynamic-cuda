@@ -101,6 +101,32 @@ def _triple(value: Any, path: str, kind: str) -> Tuple[Any, Any, Any]:
     )
 
 
+def _parse_grid_origin_metadata(data: dict):
+    """Parse optional ``grid.origin = {utm_x, utm_y, azimuth}``."""
+    raw = data.get("origin", None)
+    if isinstance(raw, dict):
+        _check_fields(
+            raw, "grid.origin", ("utm_x", "utm_y", "azimuth")
+        )
+        def _geo_number(value, path):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(
+                    f"{path}: expected a number, got {value!r}"
+                )
+            return float(value)
+        utm_x = _geo_number(raw.get("utm_x", 0.0), "grid.origin.utm_x")
+        utm_y = _geo_number(raw.get("utm_y", 0.0), "grid.origin.utm_y")
+        azimuth = _geo_number(
+            raw.get("azimuth", 0.0), "grid.origin.azimuth"
+        )
+        if abs(azimuth) > 360.0:
+            raise ValueError(
+                f"grid.origin.azimuth must be in [-360, 360], got {azimuth}"
+            )
+        return (utm_x, utm_y), azimuth, True
+    return (0.0, 0.0), 0.0, False
+
+
 def parse_grid(section: Any) -> GridConfig:
     data = _expect_dict(section, "grid")
     shape = _triple(_required(data, "shape", "grid"), "grid.shape", "int")
@@ -113,12 +139,18 @@ def parse_grid(section: Any) -> GridConfig:
             + ", ".join(GRID_TYPES)
         )
     if grid_type == "fault_plane":
-        for field in ("origin", "spacing", "directory"):
+        for field in ("spacing", "directory"):
             if field in data:
                 raise ValueError(
                     f"grid.{field}: only valid when grid.type is "
                     "'cartesian' or 'import'"
                 )
+        geo_origin, geo_azimuth, geo_given = _parse_grid_origin_metadata(data)
+        if "origin" in data and not geo_given:
+            raise ValueError(
+                "grid.origin: expected an object {utm_x, utm_y, azimuth} "
+                "for fault_plane grids"
+            )
         interval = _number(
             _required(data, "fault_interval", "grid"),
             "grid.fault_interval",
@@ -128,7 +160,8 @@ def parse_grid(section: Any) -> GridConfig:
                 f"grid.fault_interval: must be > 0, got {interval}"
             )
         return GridConfig(
-            shape=shape, type=grid_type, fault_interval=interval
+            shape=shape, type=grid_type, fault_interval=interval,
+            origin_utm=geo_origin, azimuth=geo_azimuth,
         )
     if grid_type == "cartesian":
         if "directory" in data:
@@ -140,9 +173,13 @@ def parse_grid(section: Any) -> GridConfig:
                 "grid.fault_interval: only valid when grid.type is "
                 "'fault_plane'"
             )
-        origin = _triple(
-            data.get("origin", [0.0, 0.0, 0.0]), "grid.origin", "float"
-        )
+        geo_origin, geo_azimuth, geo_given = _parse_grid_origin_metadata(data)
+        if geo_given:
+            origin = (0.0, 0.0, 0.0)
+        else:
+            origin = _triple(
+                data.get("origin", [0.0, 0.0, 0.0]), "grid.origin", "float"
+            )
         spacing = _triple(
             _required(data, "spacing", "grid"), "grid.spacing", "float"
         )
@@ -150,9 +187,17 @@ def parse_grid(section: Any) -> GridConfig:
             raise ValueError(
                 f"grid.spacing: elements must be > 0, got {spacing}"
             )
-        return GridConfig(shape=shape, type=grid_type, origin=origin,
-                          spacing=spacing)
-    if "origin" in data or "spacing" in data:
+        return GridConfig(
+            shape=shape, type=grid_type, origin=origin, spacing=spacing,
+            origin_utm=geo_origin, azimuth=geo_azimuth,
+        )
+    geo_origin, geo_azimuth, geo_given = _parse_grid_origin_metadata(data)
+    if "origin" in data and not geo_given:
+        raise ValueError(
+            "grid.origin: expected an object {utm_x, utm_y, azimuth} "
+            "for imported grids"
+        )
+    if "spacing" in data:
         raise ValueError(
             "grid.origin/grid.spacing: only valid when grid.type is "
             "'cartesian'"
@@ -163,7 +208,10 @@ def parse_grid(section: Any) -> GridConfig:
             "'fault_plane'"
         )
     directory = _string(_required(data, "directory", "grid"), "grid.directory")
-    return GridConfig(shape=shape, type=grid_type, directory=directory)
+    return GridConfig(
+        shape=shape, type=grid_type, directory=directory,
+        origin_utm=geo_origin, azimuth=geo_azimuth,
+    )
 
 
 def parse_metric(section: Any) -> MetricConfig:

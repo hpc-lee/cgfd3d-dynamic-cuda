@@ -2,7 +2,8 @@
   "grid": {
     "shape": [200, 1007, 310],
     "type": "fault_plane",
-    "fault_interval": 90.0
+    "fault_interval": 90.0,
+    "origin": {"utm_x": 624690.253843653, "utm_y": 4413126.310209595, "azimuth": 220.0}
   },
   "metric": {
     "type": "calculate"

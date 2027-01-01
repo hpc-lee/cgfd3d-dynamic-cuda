@@ -65,6 +65,25 @@ UTM coordinates (relative to the first trace point unless `--origin-x/-y`
 are given) with the global strike angle.  Generated files are written as
 `(number, time)` arrays with `mechanism_type = 1`.
 
+The one-step Python export (`post.creat_value_file`) reads
+`fault_i*.nc`, `fault_coord_*.nc` and `init_stress_*.nc` directly and writes
+both a high-precision legacy `.src` file and a JSON source in the
+`cgfd3d` `source.json` schema (plus a lat/lon sidecar).  Subfault slip rate
+is the block mean, area is the block sum of `jac * dh^2`, rake uses
+cumulative `Slip1/Slip2`, rupture time uses `Init_t0`, and coordinates are
+written in the wavefield grid frame from `grid.origin`
+(`{utm_x, utm_y, azimuth}`, default `(0, 0, 0)`); the exporter checks that
+all subfault centers are inside the wavefield grid bounds:
+
+```python
+from post import creat_value_file
+creat_value_file(
+    "preprocess/config_tangshan.json", "output_tangshan",
+    src_path="output_tangshan/tangshan_source.src",
+    json_path="output_tangshan/tangshan_source.json",
+)
+```
+
 ## TPV example case
 
 `preprocess/config.json` is a self-consistent TPV-style vertical planar fault

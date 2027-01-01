@@ -163,10 +163,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ratio_stats = fields.pop("_stress_ratio_stats", None)
     if ratio_stats is not None:
         meta["stress_ratio"] = ratio_stats
+    strike_deg = float(cfg["fault_plane"]["strike_deg"])
+    x_axis_az = (strike_deg + 90.0) % 360.0
     write_fault_geometry(
         out / "fault_coord_1.nc", x, y, z,
         vec_n=metric["vec_n"], vec_m=metric["vec_m"],
         vec_l=metric["vec_l"], jac=metric["jac"],
+        attrs={
+            "coordinate_frame": "local",
+            "strike_estimate_deg": strike_deg,
+            "x_axis_azimuth_deg": x_axis_az,
+            "dip_azimuth_deg": x_axis_az,
+            "trace_order": "start_to_end",
+        },
     )
     write_initial_stress(out / "init_stress_1.nc", fields, x, y, z)
     with open(station_path, "w", encoding="utf-8") as fh:

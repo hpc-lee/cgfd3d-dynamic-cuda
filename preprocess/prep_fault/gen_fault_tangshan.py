@@ -22,6 +22,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from cgfd3d.coords import ll2utm, utm2local
 from cgfd3d.io.fault import write_fault_geometry, write_initial_stress
 from preprocess.prep_fault.fault_common import (
     _plane_to_global,
@@ -31,12 +32,6 @@ from preprocess.prep_fault.fault_common import (
 
 _CONFIG_PATH = Path(__file__).resolve().with_name("tangshan_config.json")
 
-_ELLIPSOIDS = {
-    "bessel1841": (6377397.155, 1.0 / 299.1528128),
-    "wgs84": (6378137.0, 1.0 / 298.257223563),
-    "grs80": (6378137.0, 1.0 / 298.257222101),
-    "clarke1866": (6378206.4, 1.0 / 294.9786982),
-}
 
 
 def load_config(path: Path) -> dict:
@@ -51,47 +46,8 @@ def _resolve_path(value: str) -> Path:
 
 def utm_forward(lat: np.ndarray, lon: np.ndarray, zone: int,
                 ellipsoid: str = "bessel1841"):
-    """Forward UTM projection (northern hemisphere) for arrays of lat/lon."""
-    if ellipsoid not in _ELLIPSOIDS:
-        raise ValueError(
-            f"unknown ellipsoid {ellipsoid!r}; expected one of "
-            + ", ".join(sorted(_ELLIPSOIDS))
-        )
-    a, f = _ELLIPSOIDS[ellipsoid]
-    e2 = f * (2.0 - f)
-    k0 = 0.9996
-    lat_r = np.radians(np.asarray(lat, dtype=np.float64))
-    lon_r = np.radians(np.asarray(lon, dtype=np.float64))
-    lon0 = np.radians((zone - 1) * 6 - 180 + 3)
-    sin_lat = np.sin(lat_r)
-    cos_lat = np.cos(lat_r)
-    tan_lat = np.tan(lat_r)
-    n = a / np.sqrt(1.0 - e2 * sin_lat ** 2)
-    t = tan_lat ** 2
-    c = e2 / (1.0 - e2) * cos_lat ** 2
-    aa = cos_lat * (lon_r - lon0)
-    e4, e6 = e2 * e2, e2 * e2 * e2
-    m = a * (
-        (1.0 - e2 / 4.0 - 3.0 * e4 / 64.0 - 5.0 * e6 / 256.0) * lat_r
-        - (3.0 * e2 / 8.0 + 3.0 * e4 / 32.0 + 45.0 * e6 / 1024.0)
-        * np.sin(2.0 * lat_r)
-        + (15.0 * e4 / 256.0 + 45.0 * e6 / 1024.0) * np.sin(4.0 * lat_r)
-        - (35.0 * e6 / 3072.0) * np.sin(6.0 * lat_r)
-    )
-    x = k0 * n * (
-        aa + (1.0 - t + c) * aa ** 3 / 6.0
-        + (5.0 - 18.0 * t + t * t + 72.0 * c - 58.0 * e2) * aa ** 5 / 120.0
-    ) + 500000.0
-    y = k0 * (
-        m + n * tan_lat * (
-            aa ** 2 / 2.0
-            + (5.0 - t + 9.0 * c + 4.0 * c * c) * aa ** 4 / 24.0
-            + (61.0 - 58.0 * t + t * t + 600.0 * c - 330.0 * e2)
-            * aa ** 6 / 720.0
-        )
-    )
-    return x, y
-
+    """Backward-compatible wrapper around :func:`cgfd3d.coords.ll2utm`."""
+    return ll2utm(lat, lon, zone, ellipsoid)
 
 def _read_strike_trace(path: Path):
     lons, lats = [], []
@@ -234,7 +190,7 @@ def build_tangshan_inputs(cfg: dict):
     dip_ang, dip_len = _read_dip_profile(_resolve_path(sf["dip_file"]))
     zone = int(math.floor((lons[0] + 180.0) / 6.0)) + 1
     ellipsoid = str(sf.get("utm_ellipsoid", "bessel1841"))
-    utmx, utmy = utm_forward(lats, lons, zone, ellipsoid)
+    utmx, utmy = ll2utm(lats, lons, zone, ellipsoid)
     strike_fit = math.degrees(
         math.atan2(utmx[-1] - utmx[0], utmy[-1] - utmy[0])
     )
@@ -313,12 +269,9 @@ def build_tangshan_inputs(cfg: dict):
     fault_z = np.flip(fault_z, axis=1).copy()
 
     ref_utmx0, ref_utmy0 = utmx[0], utmy[0]
-    rot = math.radians(-strike_estimate)
-    cr, sr = math.cos(rot), math.sin(rot)
-    relx = fault_x - ref_utmx0
-    rely = fault_y - ref_utmy0
-    local_x = cr * relx + sr * rely
-    local_y = -sr * relx + cr * rely
+    local_x, local_y = utm2local(
+        fault_x, fault_y, ref_utmx0, ref_utmy0, strike_estimate
+    )
 
     # Convert to solver layout (nk, nj) with k upward.
     x_phys = torch.as_tensor(local_x.T, dtype=torch.float32).contiguous()
@@ -387,9 +340,16 @@ def build_tangshan_inputs(cfg: dict):
         nu.get("transition_distance",
                int(nu["transition_layers"]) * dw)
     )
+    x_axis_azimuth = (strike_estimate + 90.0) % 360.0
+    dip_azimuth = (strike_estimate + dip_direction_sign * 90.0) % 360.0
+    trace_order = "start_to_end"
     meta = {
         "shape": [int(x_phys.shape[0]), int(x_phys.shape[1])],
         "strike_fit_deg": strike_fit,
+        "strike_estimate_deg": strike_estimate,
+        "x_axis_azimuth_deg": x_axis_azimuth,
+        "dip_azimuth_deg": dip_azimuth,
+        "trace_order": trace_order,
         "utm_zone": zone,
         "ellipsoid": ellipsoid,
         "npt_strike": npt_stk,
@@ -464,6 +424,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "utm_zone": meta["utm_zone"],
             "utm_ellipsoid": meta["ellipsoid"],
             "strike_fit_deg": meta["strike_fit_deg"],
+            "dip_azimuth_deg": meta["dip_azimuth_deg"],
+            "x_axis_azimuth_deg": meta["x_axis_azimuth_deg"],
+            "trace_order": meta["trace_order"],
             "fault_strike_spacing": float(cfg["grid"]["strike_spacing"]),
             "fault_dip_spacing": float(cfg["grid"]["dip_spacing"]),
             "fault_strike_spacing_min": meta["strike_spacing_range_m"][0],
@@ -475,6 +438,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with open(station_path, "w", encoding="utf-8") as fh:
         json.dump(stations, fh, indent=2)
         fh.write("\n")
+    hw_side = "+x" if meta["dip_direction_sign"] > 0 else "-x"
+    print(
+        f"written fault frame: 走向 S={meta['strike_estimate_deg']:.1f} deg, "
+        f"倾向 azimuth={meta['dip_azimuth_deg']:.1f} deg "
+        f"(S{'+' if meta['dip_direction_sign'] > 0 else '-'}90), "
+        f"上盘在 {hw_side} 侧, x_axis_azimuth={meta['x_axis_azimuth_deg']:.1f} deg"
+    )
     print(
         f"wrote Tangshan fault inputs to {out}: "
         f"grid={tuple(meta['shape'])}, npt_strike={meta['npt_strike']}, "
@@ -513,7 +483,7 @@ def coordtrans_ll2xy(lat, lon, ref_lat, ref_lon,
     lon_a = np.atleast_1d(np.asarray(lon, dtype=np.float64))
     ref_lon = float(np.asarray(ref_lon).reshape(-1)[0])
     zone = int(math.floor((ref_lon + 180.0) / 6.0)) + 1
-    x, y = utm_forward(lat_a, lon_a, zone, ellipsoid)
+    x, y = ll2utm(lat_a, lon_a, zone, ellipsoid)
     if np.ndim(lat) == 0:
         return float(x[0]), float(y[0])
     return x, y

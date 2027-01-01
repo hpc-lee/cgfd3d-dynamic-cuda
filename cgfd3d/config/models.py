@@ -14,6 +14,10 @@ class GridConfig:
     spacing: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     directory: str = ""
     fault_interval: float = 0.0
+    # Geographic metadata for exporting wavefield-grid coordinates:
+    # UTM origin of the grid coordinate origin and azimuth of the grid y axis.
+    origin_utm: Tuple[float, float] = (0.0, 0.0)
+    azimuth: float = 0.0
 
 
 @dataclass
