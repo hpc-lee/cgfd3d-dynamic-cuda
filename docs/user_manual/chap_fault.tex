@@ -89,6 +89,35 @@ python3 preprocess/prep_fault/gen_fault_plane.py
 The non-planar Tangshan example uses
 \texttt{preprocess/prep\_fault/gen\_fault\_tangshan.py}.
 
+\section{Time Integration and Trial Traction}
+
+Slip rate is evaluated at each of the four Runge--Kutta stages from the
+stage fault-side velocities, and cumulative slip is advanced with the same
+RK weights as the tractions:
+$\mathrm{Slip}^{n+1}=\mathrm{Slip}^n+dt\sum_i b_i V_s^{(i)}$
+with $b=(1/6,1/3,1/3,1/6)$; \texttt{Slip1} and \texttt{Slip2} use the same
+weights.  The friction law inside all four stages uses the previous-step
+\texttt{Slip}, and the increment is committed at the final stage.
+
+For \texttt{fault.method = 2}, the derivative $\partial T_1/\partial t$
+used in the fault stress kernels is evaluated at every RK stage from the
+current stage fault traction and the previous-step \texttt{mT1} reference,
+instead of once at the end of the step; \texttt{method = 1} is unchanged.
+
+The trial-traction formula
+\begin{equation}
+T_{\mathrm{trial}} =
+\frac{2\left(M_0M_1\,\partial V/\partial t
++ M_0 R_1 - M_1 R_0\right)}{a_0(M_0+M_1)}
+\end{equation}
+contains the legacy $M_0M_1\,\partial V/\partial t$ term, where
+$M_0=\tfrac12\rho^-\mathrm{jac}$ and
+$M_1=\tfrac12\rho^+\mathrm{jac}$.  This term acts as a one-step damping
+(penalty) on the slip rate and introduces weak $dt$-dependent dissipation;
+it is retained for continuity with the reference implementation.  Use a
+$dt$/$dt/2$ run to check rupture time and peak slip rate convergence when
+changing the time step.
+
 \section{Fault Stations}
 
 The fault station file is JSON with index coordinates on a fault plane:

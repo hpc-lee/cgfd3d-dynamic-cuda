@@ -32,5 +32,9 @@ int fault_var_update(float* f_end_d, int it, float dt,
                      fault_gd_t gd_d, fault_t F,
                      fault_coef_t FC, fault_wav_t FW);
 
-int fault_var_stage_update(float coef, int istage, fault_gd_t gd_d,
-                           fault_t F);
+int fault_var_stage_update(float coef, int istage, float dt,
+                           float* f_cur_d, fault_gd_t gd_d,
+                           fault_t F, fault_coef_t FC, fault_wav_t FW);
+
+int fault_dt1_stage_update(float dt, fault_gd_t gd_d,
+                           fault_t F, fault_wav_t FW);

@@ -2325,6 +2325,11 @@ struct Simulation::Impl {
           w_cur_d, f_cur_d, f_pre_d, fault_is_free, dt,
           f_gd, f_metric, f_wav, f_FW, f_F, f_FC,
           &f_fdy, &f_fdz, gd_copy.mpi_rank);
+      if (fault_method == 2) {
+        // method 2: evaluate dT1/dt at every RK stage using the current
+        // stage fault traction and the previous-step mT1 reference.
+        fault_dt1_stage_update(dt, f_gd, f_F, f_FW);
+      }
       fault2wave_onestage(
           w_cur_d, f_wav, f_cur_d, f_FW, f_F, f_metric, f_gd);
     }
@@ -2469,6 +2474,12 @@ struct Simulation::Impl {
             aux_layer_len_, coef_a, coef_b, stage_kind);
         CUDACHECK(cudaGetLastError());
       }
+      const float rk_b_raw = (istage == 0 || istage == 3)
+          ? (1.0f / 6.0f) : (1.0f / 3.0f);
+      // Read the stage velocity from f_cur_d before the fault level is
+      // combined into the next RK stage state.
+      fault_var_stage_update(rk_b_raw, istage, dt, f_cur_d,
+                             f_gd, f_F, f_FC, f_FW);
       {
         dim3 block(4, 8, 8);
         dim3 grid;
@@ -2486,9 +2497,6 @@ struct Simulation::Impl {
         }
         CUDACHECK(cudaGetLastError());
       }
-      const float rk_b_raw = (istage == 0 || istage == 3)
-          ? (1.0f / 6.0f) : (1.0f / 3.0f);
-      fault_var_stage_update(rk_b_raw, istage, f_gd, f_F);
       float* w_sync = (stage_kind == 2) ? w_end_d : w_tmp_d;
       float* f_sync = (stage_kind == 2) ? f_end_d : f_tmp_d;
       fault2wave_onestage(
