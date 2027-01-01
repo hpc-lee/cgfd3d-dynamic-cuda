@@ -156,6 +156,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     station_path.parent.mkdir(parents=True, exist_ok=True)
     x, y, z, fields, stations, meta, metric = build_inputs(cfg)
+    ratio_stats = fields.pop("_stress_ratio_stats", None)
+    if ratio_stats is not None:
+        meta["stress_ratio"] = ratio_stats
     write_fault_geometry(
         out / "fault_coord_1.nc", x, y, z,
         vec_n=metric["vec_n"], vec_m=metric["vec_m"],

@@ -30,7 +30,7 @@
       "index_base": 1,
       "space": "fault_plane"
     },
-    "mu_s": 0.26,
+    "mu_s": 0.94,
     "mu_d": 0.24,
     "dc": 0.2,
     "locked_mu_s": 1500.0,
@@ -42,8 +42,9 @@
     "Sh_over_Sv": 0.38,
     "SH_azimuth_deg": 100.0,
     "strike_deg": 120.0,
+    "stress_axis_order": "physical",
     "depth_scale_limit": 5000.0,
-    "depth_scale_min_fraction": 0.006666666666666667
+    "depth_scale_min_fraction": 0.05
   },
   "nucleation": {
     "shape": "circle",

@@ -65,6 +65,19 @@ computed from the grid metric by the solver.
 \texttt{mu\_s}, \texttt{mu\_d} (static and dynamic friction coefficients),
 \texttt{Dc} (critical slip distance), and \texttt{C0} (cohesion).
 
+Initial stress is constructed from the vertical stress $S_v$ and horizontal
+principal stresses $S_H$, $S_h$.  With \texttt{stress\_axis\_order =
+"physical"} (default) the diagonal tensor before rotation about the vertical
+axis is $\mathrm{diag}(S_H,S_h,S_v)$; \texttt{"legacy"} selects the former
+$\mathrm{diag}(S_H,S_v,S_h)$ order for reproduction.  Shallow depths
+($z<\texttt{depth\_scale\_limit}$) scale the stress by
+$\max(z/\texttt{depth\_scale\_limit},\texttt{depth\_scale\_min\_fraction})$;
+the minimum fraction defaults to 0.05 (and at least one depth cell).  After
+building the fields the generator prints the minimum, maximum and fraction
+above one of $T_s/(\mu_s|T_n|)$ over slip-region points outside the
+nucleation transition; a maximum above 0.95 stops with an error and reports
+the required $\mu_s$.
+
 The preprocessing helper reads \texttt{preprocess/prep\_fault/config.json}
 and generates the planar geometry, initial stress/friction fields, and
 fault-station JSON:
@@ -72,6 +85,9 @@ fault-station JSON:
 \begin{lstlisting}
 python3 preprocess/prep_fault/gen_fault_plane.py
 \end{lstlisting}
+
+The non-planar Tangshan example uses
+\texttt{preprocess/prep\_fault/gen\_fault\_tangshan.py}.
 
 \section{Fault Stations}
 

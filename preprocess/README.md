@@ -18,10 +18,12 @@ regenerated before a run.
 - wavefield grid `200 x 991 x 310`, fault at `x_index = 99`, 20-layer CFSPML
   boundaries and a free top, homogeneous half-space `rho = 2670`,
   `vp = 6000`, `vs = 3464`, `dt = 0.006 s`, 4000 steps, method 2;
-- initial stress `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`, `SH`
-  azimuth 87 deg, local strike 220 deg, `mu_s = 0.357`, `mu_d = 0.275`,
-  `Dc = 0.4 m`, locked `mu_s = 1000`; circular nucleation radius 1.5 km with
-  15-layer cosine transition.
+- initial stress `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`, vertical
+  axis order `diag(SH, Sh, Sv)` (`stress_axis_order = "physical"`), `SH`
+  azimuth 87 deg, local strike 220 deg, shallow scaling floor `0.05`,
+  `mu_s = 0.76` (max `Ts/(mu_s|Tn|) = 0.923`), `mu_d = 0.275`, `Dc = 0.4 m`,
+  locked `mu_s = 1000`; circular nucleation radius 1.5 km with 15-layer
+  cosine transition.
 
 Generate the Tangshan inputs and run:
 
@@ -70,10 +72,12 @@ case:
 - homogeneous half-space `rho = 2670`, `vp = 6000`, `vs = 3464`;
 - 40 km x 20 km fault plane (400 x 200 points), embedded with 30-point PML
   margins in y and bottom;
-- initial stress `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`, strike 120°;
+- initial stress `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`,
+  `stress_axis_order = "physical"` (`diag(SH, Sh, Sv)`), strike 120°,
+  shallow scaling floor `0.05`;
 - friction slip region `j = 50..350`, `k = 50..200` (1-based local
-  fault-plane indices): `mu_s = 0.26`, `mu_d = 0.24`, `Dc = 0.2 m`, locked
-  `mu_s = 1500` outside;
+  fault-plane indices): `mu_s = 0.94` (max `Ts/(mu_s|Tn|) = 0.923`),
+  `mu_d = 0.24`, `Dc = 0.2 m`, locked `mu_s = 1500` outside;
 - circular nucleation patch radius 1 km at local `(j, k) = (200, 150)` with
   15-layer cosine transition;
 - `dt = 0.004 s`, 2500 steps (10 s); free-surface velocity snapshot every

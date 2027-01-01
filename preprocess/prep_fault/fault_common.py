@@ -118,9 +118,19 @@ def build_stress_tensor(st: dict) -> torch.Tensor:
     sv = float(st["Sv"])
     sh_max = float(st["SH_over_Sv"]) * sv
     sh_min = float(st["Sh_over_Sv"]) * sv
-    stress_pri = torch.diag(torch.tensor(
-        [-sh_max, -sv, -sh_min], dtype=torch.float64
-    ))
+    order = str(st.get("stress_axis_order", "physical")).strip().lower()
+    if order == "physical":
+        # x=SH, y=Sh, z=Sv (Sv is vertical) before rotation about z.
+        diag = [-sh_max, -sh_min, -sv]
+    elif order == "legacy":
+        # Previous ordering x=SH, y=Sv, z=Sh retained for reproduction.
+        diag = [-sh_max, -sv, -sh_min]
+    else:
+        raise ValueError(
+            "initial_stress.stress_axis_order must be 'physical' or "
+            f"'legacy', got {order!r}"
+        )
+    stress_pri = torch.diag(torch.tensor(diag, dtype=torch.float64))
     angle_x = 90.0 + float(st["strike_deg"])
     theta = math.radians(float(st["SH_azimuth_deg"]) - angle_x)
     ct, sn = math.cos(theta), math.sin(theta)
@@ -155,8 +165,23 @@ def compute_stress_and_friction(
     stress = build_stress_tensor(st)
 
     depth = -z64
-    limit = float(st["depth_scale_limit"])
-    min_frac = float(st["depth_scale_min_fraction"])
+    limit = float(st.get("depth_scale_limit", 5000.0))
+    if limit <= 0.0:
+        raise ValueError(
+            f"initial_stress.depth_scale_limit must be > 0, got {limit}"
+        )
+    min_frac_raw = st.get("depth_scale_min_fraction")
+    if min_frac_raw is None:
+        # Default: keep at least 5% strength, and never below one depth cell
+        # of the shallow scaling interval.
+        min_frac = max(0.05, float(dz) / limit)
+    else:
+        min_frac = float(min_frac_raw)
+    if not (0.0 < min_frac <= 1.0):
+        raise ValueError(
+            "initial_stress.depth_scale_min_fraction must be in (0, 1], "
+            f"got {min_frac}"
+        )
     scale = torch.ones_like(depth)
     shallow = depth < limit
     scale[shallow] = torch.clamp(depth[shallow] / limit, min=min_frac)
@@ -215,7 +240,47 @@ def compute_stress_and_friction(
     mu_d = torch.full((nk, nj), float(fr["mu_d"]), dtype=torch.float32)
     dc = torch.full((nk, nj), float(fr["dc"]), dtype=torch.float32)
     c0 = torch.full((nk, nj), c0_val, dtype=torch.float32)
+
+    # Static-stress criticality outside the nucleation transition, inside the
+    # slipping box: Ts / (mu_s * |Tn|) must remain below the yield threshold.
+    box_mask = torch.zeros((nk, nj), dtype=torch.bool)
+    box_mask[k1:k2 + 1, j1:j2 + 1] = True
+    tn_abs = torch.abs(tn)
+    ratio_mask = box_mask & (dist > r2) & (tn_abs > 1.0)
+    if not bool(ratio_mask.any()):
+        raise ValueError(
+            "no slip-region points outside the nucleation transition zone"
+        )
+    ratio = new_ts[ratio_mask] / (
+        mu_s_val * tn_abs[ratio_mask]
+    )
+    ratio_min = float(ratio.min())
+    ratio_max = float(ratio.max())
+    frac_gt1 = float((ratio > 1.0).to(torch.float64).mean())
+    required_mu_s = ratio_max * mu_s_val / 0.95
+    order = str(st.get("stress_axis_order", "physical")).strip().lower()
+    print(
+        "initial stress check outside nucleation transition: "
+        f"axis_order={order}, min={ratio_min:.4f}, max={ratio_max:.4f}, "
+        f"fraction>1={frac_gt1:.4f}, depth_scale_min_fraction={min_frac:.4f}"
+    )
+    if ratio_max > 0.95:
+        raise ValueError(
+            "initial stress exceeds static friction threshold outside the "
+            f"nucleation transition: max Ts/(mu_s*|Tn|)={ratio_max:.4f} > "
+            f"0.95; reduce initial stress or increase mu_s to at least "
+            f"{required_mu_s:.4f}"
+        )
+    stats = {
+        "min": ratio_min,
+        "max": ratio_max,
+        "fraction_gt1": frac_gt1,
+        "required_mu_s": required_mu_s,
+        "axis_order": order,
+        "depth_scale_min_fraction": min_frac,
+    }
     return {
         "Tx": tx, "Ty": ty, "Tz": tz,
         "mu_s": mu_s, "mu_d": mu_d, "Dc": dc, "C0": c0,
+        "_stress_ratio_stats": stats,
     }

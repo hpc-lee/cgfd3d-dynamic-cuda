@@ -83,8 +83,8 @@ for its input and source-NetCDF generation commands.
 | Fault plane | Vertical planar fault at `x = 0`; 400 points along strike y (40 km) x 200 points along depth z (20 km), spacing 100 m |
 | Boundaries | Free top surface; 30-layer CFSPML on x sides, y ends, and bottom |
 | Medium | Homogeneous elastic half-space: `rho = 2670 kg/m^3`, `vp = 6000 m/s`, `vs = 3464 m/s` |
-| Initial stress | `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`, fault strike `120 deg` (SH azimuth `100 deg`) |
-| Friction | Slip region `j = 50..350`, `k = 50..200` (1-based fault-plane indices): `mu_s = 0.26`, `mu_d = 0.24`, `Dc = 0.2 m`; locked outside (`mu_s = 1500`) |
+| Initial stress | `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`, vertical axis order `diag(SH, Sh, Sv)` (`stress_axis_order = "physical"`), fault strike `120 deg` (SH azimuth `100 deg`), shallow scaling floor `0.05` |
+| Friction | Slip region `j = 50..350`, `k = 50..200` (1-based fault-plane indices): `mu_s = 0.94` (max `Ts/(mu_s|Tn|) = 0.923`), `mu_d = 0.24`, `Dc = 0.2 m`; locked outside (`mu_s = 1500`) |
 | Nucleation | Circular patch radius 1 km at fault-plane `(j, k) = (200, 150)`, outer 15-layer cosine transition |
 | Stations | 7 surface stations `recv0_x_y_z..recv6_x_y_z` across the fault at `y = 20000 m`, `z = 0`; 6 fault stations `recv1_y_z..recv6_y_z` on the fault plane |
 | Time and output | `dt = 0.004 s` (CFL-safe, below the estimated 12.5 ms limit), 2500 steps (10 s); free-surface velocity snapshot every 100 steps (25 frames); fault output every `io_skip = 100` steps (`fault_i1_*.nc`; frame `m+1` time `t0 + (1 + m*100)*dt`, times read from the file `time` variable) |
