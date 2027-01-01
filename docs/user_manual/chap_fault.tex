@@ -182,4 +182,17 @@ written as one global NetCDF file per fault.
   \item At most five fault planes are supported.
   \item Fault simulation output is NetCDF; SAC output is not produced.
   \item The fault interface must be aligned with a constant $i$ grid plane.
+  \item Medium properties are assumed identical on the two fault sides: the
+        preparation and coefficient setup copy the fault-plane
+        $\rho,\lambda,\mu$ to both sides; across-fault material contrast is
+        not supported.
+  \item \texttt{rup\_index\_y/z} and \texttt{faultgrid} are statically
+        determined from the configured \texttt{fault.grid} box with a
+        ghost-layer margin; they do not follow the rupture front, so the
+        finite-difference stencil order can change discontinuously at the
+        configured box boundary.
+  \item The non-rupturing boundary width is derived as the maximum configured
+        CFSPML/ABLEXP layer count plus one ghost buffer.  The grid ghost count
+        must be identical and positive on all sides (currently 3 for the
+        seven-point centered stencil) and is validated during fault setup.
 \end{itemize}

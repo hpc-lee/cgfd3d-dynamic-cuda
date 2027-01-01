@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 
+from .boundary import top_free_flag
 from .io.fault import read_initial_stress, read_fault_geometry
 from .numeric import f32
 
@@ -169,8 +170,14 @@ def _compute_coefficients(gd, md, fault_cfg, top_free: bool):
 
     boxes = fault_cfg.grid
     x_indices = list(fault_cfg.x_index)
+    ghost_x = int(getattr(gd, "ni1", 3))
+    ghost_z = int(getattr(gd, "nk1", 3))
+    if ghost_x <= 0 or ghost_z <= 0:
+        raise ValueError(
+            f"invalid grid ghost counts: ghost_x={ghost_x}, ghost_z={ghost_z}"
+        )
     for fid, x_index in enumerate(x_indices):
-        i_arr = x_index + 3
+        i_arr = x_index + ghost_x
         if i_arr < 0 or i_arr >= int(gd.nx):
             raise ValueError(
                 f"fault x index {x_index} is outside local grid block"
@@ -263,7 +270,7 @@ def _compute_coefficients(gd, md, fault_cfg, top_free: bool):
         out["vec_s2"][fid] = vec_s2
 
         # Free-surface conversion matrices at the global top face.
-        k_top = 3 + (gnk - 1 - gk0)
+        k_top = ghost_z + (gnk - 1 - gk0)
         if 0 <= k_top < nz:
             sl = slice(k_top, k_top + 1)
             D11_1_t = D11_1[sl]
@@ -415,7 +422,7 @@ def _read_fault_stations(path: str, nfault: int) -> List[Dict[str, Any]]:
     return out
 
 
-def prepare_fault(cfg, gd, md) -> Optional[FaultRuntime]:
+def prepare_fault(cfg, gd, md, top_free=None) -> Optional[FaultRuntime]:
     fault_cfg = cfg.fault
     if fault_cfg is None:
         return None
@@ -431,7 +438,44 @@ def prepare_fault(cfg, gd, md) -> Optional[FaultRuntime]:
         raise ValueError(
             "dynamic fault simulations require one process in x"
         )
-    top_free = int(cfg.boundaries.z_top.type == "free")
+    if top_free is None:
+        top_free = int(top_free_flag(cfg))
+    else:
+        top_free = int(bool(top_free))
+    ghost = int(gd.nj1)
+    if ghost <= 0 or not (
+        int(gd.ni1) == ghost and int(gd.nk1) == ghost
+        and int(gd.nx - 1 - gd.ni2) == ghost
+        and int(gd.ny - 1 - gd.nj2) == ghost
+        and int(gd.nz - 1 - gd.nk2) == ghost
+    ):
+        raise ValueError(
+            "fault requires the same positive ghost count on all sides; "
+            f"got ni1={gd.ni1}, nj1={gd.nj1}, nk1={gd.nk1}"
+        )
+    pml_layers = []
+    for side_name in (
+        "x_left", "x_right", "y_front", "y_back", "z_bottom", "z_top"
+    ):
+        side = getattr(cfg.boundaries, side_name)
+        if str(side.type).lower() in ("cfspml", "ablexp"):
+            pml_layers.append(int(side.number_of_layers))
+    if any(n <= 0 for n in pml_layers):
+        raise ValueError(
+            "cfspml/ablexp boundary layers must be positive: "
+            f"{pml_layers}"
+        )
+    max_pml = max(pml_layers) if pml_layers else 0
+    # Non-rupturing boundary width derived from PML layers plus one ghost
+    # buffer, replacing the old hard-coded 40.
+    boundary_width = max_pml + ghost
+    gnj, gnk = int(gd.global_nj), int(gd.global_nk)
+    if gnj <= 2 * boundary_width or gnk <= boundary_width + ghost:
+        raise ValueError(
+            "grid too small for derived fault boundary width "
+            f"{boundary_width} (nj={gnj}, nk={gnk}, max_pml={max_pml}, "
+            f"ghost={ghost})"
+        )
     out = _compute_coefficients(gd, md, fault_cfg, bool(top_free))
 
     # Initial stress and fault-plane state on the local physical block.
@@ -467,23 +511,23 @@ def prepare_fault(cfg, gd, md) -> Optional[FaultRuntime]:
         j1, j2, k1, k2 = fault_cfg.grid[fid]
         gy = gj_arr[None, :]   # (1, nj) global physical j index
         gz = gk_arr[:, None]   # (nk, 1) global physical k index
-        rup_y = (~((gy <= j1 + 3) | (gy >= j2 - 3))).to(torch.int32)
-        rup_z = (~((gz <= k1 + 3) | (gz >= k2 - 3))).to(torch.int32)
+        rup_y = (~((gy <= j1 + ghost) | (gy >= j2 - ghost))).to(torch.int32)
+        rup_z = (~((gz <= k1 + ghost) | (gz >= k2 - ghost))).to(torch.int32)
         faultgrid = (
-            ((gy >= j1 + 3) & (gy <= j2 - 3))
-            & ((gz >= k1 + 3) & (gz <= k2 - 3))
+            ((gy >= j1 + ghost) & (gy <= j2 - ghost))
+            & ((gz >= k1 + ghost) & (gz <= k2 - ghost))
         ).to(torch.int32)
         if top_free == 1:
             # united == 0 only in the interior away from absorbing borders;
             # with a free top there is no upper z threshold.
             united = (~(
-                ((gy >= 40) & (gy < gnj - 40))
-                & (gz >= 40)
+                ((gy >= boundary_width) & (gy < gnj - boundary_width))
+                & (gz >= boundary_width)
             )).to(torch.int32)
         else:
             united = (~(
-                ((gy >= 40) & (gy < gnj - 40))
-                & ((gz >= 40) & (gz < gnk - 40))
+                ((gy >= boundary_width) & (gy < gnj - boundary_width))
+                & ((gz >= boundary_width) & (gz < gnk - boundary_width))
             )).to(torch.int32)
         out["rup_index_y"][fid][sl] = rup_y.expand(nk, nj)
         out["rup_index_z"][fid][sl] = rup_z.expand(nk, nj)

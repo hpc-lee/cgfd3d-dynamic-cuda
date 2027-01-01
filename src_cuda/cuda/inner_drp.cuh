@@ -24,7 +24,7 @@ using cgfd3d::NCMP;
 
 __device__ __forceinline__ void rk_combine_aux_elem(
     const rk_combine_aux_t& c, size_t iptr, float rhs) {
-  if (c.stage_kind < 0) return;
+  if (!c.combine_enabled) return;
   if (c.stage_kind == 0) {
     const float pv = c.pre[iptr];
     c.tmp[iptr] = pv + c.coef_a * rhs;
@@ -48,7 +48,7 @@ __device__ __forceinline__ void rk_combine_aux_comp(
 __device__ __forceinline__ void rk_combine_comp(
     const rk_combine_t& c, int comp,
     size_t siz_icmp, size_t iptr, float rhs) {
-  if (c.stage_kind < 0) return;
+  if (!c.combine_enabled) return;
   const float* pre = wave_cview(c.pre, comp, siz_icmp);
   float* tmp = wave_view(c.tmp, comp, siz_icmp);
   float* end = wave_view(c.end, comp, siz_icmp);
@@ -71,7 +71,7 @@ __device__ __forceinline__ void rk_combine_base_from_rhs(
     const rk_combine_t& c,
     const float* w_rhs, size_t siz_icmp,
     size_t iptr, int nbase) {
-  if (c.stage_kind < 0) return;
+  if (!c.combine_enabled) return;
   for (int comp = 0; comp < nbase; ++comp) {
     const float* rhs_arr = wave_cview(w_rhs, comp, siz_icmp);
     rk_combine_comp(

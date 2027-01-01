@@ -796,3 +796,18 @@ def prepare_boundary(boundary_params: Dict[str, Any], inputs, md, dt: float,
         "matVy2Vz2": mat_vy2vz.contiguous(),
         "matD": mat_d.contiguous(),
     }
+
+def top_free_flag(boundary) -> int:
+    """Single source for the free-top flag.
+
+    Accepts either the parsed boundary dict (``{"z_top": {"free_surf": 1}}``)
+    or an object with a ``.boundaries``/``.z_top`` configuration attribute.
+    """
+    if isinstance(boundary, dict):
+        top = boundary.get("z_top", {}) or {}
+        return 1 if int(top.get("free_surf", 0)) == 1 else 0
+    boundaries = getattr(boundary, "boundaries", boundary)
+    top = getattr(boundaries, "z_top", None)
+    if top is None:
+        raise ValueError("top_free_flag: boundary has no z_top entry")
+    return 1 if str(getattr(top, "type", "")).lower() == "free" else 0

@@ -29,7 +29,8 @@ struct rk_combine_t {
   const unsigned char* source_mask; // bit0 = source footprint, bit1 = PML
   float coef_a;
   float coef_b;
-  int stage_kind; // -1 external/orchestrated, 0 first, 1 middle, 2 final
+  int stage_kind; // 0 first, 1 middle, 2 final
+  int combine_enabled; // explicit switch; 0 skips fused RK combination
   int write_next;
   const int* source_combine_index;
   int source_combine_count;
@@ -44,6 +45,7 @@ struct rk_combine_aux_t {
   float coef_a;
   float coef_b;
   int stage_kind;
+  int combine_enabled; // explicit switch; 0 skips fused RK combination
   int write_next;
 };
 

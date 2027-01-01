@@ -2215,6 +2215,7 @@ struct Simulation::Impl {
 
   void halo_begin() {
     if (halo_active_mpi) halo_mpi_begin(&halo_);
+    if (fault_active && fhalo_.active) fault_halo_begin(&fhalo_);
   }
 
   void halo_send(int stage_kind) {
@@ -2223,13 +2224,16 @@ struct Simulation::Impl {
     }
     if (fault_active && fhalo_.active) {
       float* f_level = (stage_kind == 2) ? f_end_d : f_tmp_d;
-      fault_halo_exchange(&fhalo_, f_level);
+      fault_halo_send(&fhalo_, f_level);
     }
   }
 
   void halo_finish(int stage_kind) {
-    if (!halo_active_mpi) return;
-    halo_mpi_finish(&halo_, halo_level_d(stage_kind));
+    if (halo_active_mpi) halo_mpi_finish(&halo_, halo_level_d(stage_kind));
+    if (fault_active && fhalo_.active) {
+      float* f_level = (stage_kind == 2) ? f_end_d : f_tmp_d;
+      fault_halo_finish(&fhalo_, f_level);
+    }
   }
 
   void onestage(int it, int istage, float coef_a, float coef_b,
@@ -2266,6 +2270,7 @@ struct Simulation::Impl {
     comb.coef_a = coef_a;
     comb.coef_b = coef_b;
     comb.stage_kind = stage_kind;
+    comb.combine_enabled = 1;
     comb.write_next = (stage_kind == 1) ? 1 : 0;
     comb.source_combine_index = ptr<int>(kBufSourceCombine);
     comb.source_combine_count = source_combine_count;
@@ -2278,6 +2283,7 @@ struct Simulation::Impl {
     aux_comb.coef_a = coef_a;
     aux_comb.coef_b = coef_b;
     aux_comb.stage_kind = stage_kind;
+    aux_comb.combine_enabled = 1;
     aux_comb.write_next = (stage_kind == 1) ? 1 : 0;
 
     const bool visco_gmb =
@@ -2285,11 +2291,13 @@ struct Simulation::Impl {
     rk_combine_t comb_exec = comb;
     rk_combine_aux_t aux_comb_exec = aux_comb;
     if (visco_gmb || dyn_fault) {
-      comb_exec.stage_kind = -1;
+      // Explicitly disable the fused interior RK-combination path: dynamic
+      // fault and GMB runs combine the wavefield in separate kernels below.
+      comb_exec.combine_enabled = 0;
       comb_exec.write_next = 0;
       comb_exec.source_combine_count = 0;
       comb_exec.source_combine_index = nullptr;
-      aux_comb_exec.stage_kind = -1;
+      aux_comb_exec.combine_enabled = 0;
       aux_comb_exec.write_next = 0;
     }
 
@@ -2440,7 +2448,7 @@ struct Simulation::Impl {
         ptr<float>(kBufSrcMxy), ptr<float>(kBufSrcMxz),
         ptr<float>(kBufSrcMyz));
 
-    if (comb_exec.stage_kind >= 0 && source_combine_count > 0 &&
+    if (comb_exec.combine_enabled && source_combine_count > 0 &&
         comb_exec.source_combine_index != nullptr) {
       sv_curv_col_boundary_source_combine(
           w_rhs_d, siz_icmp, nbase, source_combine_count,
@@ -2504,7 +2512,7 @@ struct Simulation::Impl {
       return;
     }
 
-    if (visco_gmb && comb.stage_kind >= 0) {
+    if (visco_gmb && comb.combine_enabled) {
       if (core_layer_len_ > 0) {
         dim3 block(256);
         dim3 grid(static_cast<unsigned>(

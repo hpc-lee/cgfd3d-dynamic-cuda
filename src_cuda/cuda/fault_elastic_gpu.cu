@@ -2,6 +2,138 @@
 #include "cuda_common.h"
 #include <cuda_runtime.h>
 
+__device__ __forceinline__ void fault_stress_update_tail(
+    const float* __restrict__ Vx, const float* __restrict__ Vy,
+    const float* __restrict__ Vz,
+    const float* __restrict__ hTxx_old, const float* __restrict__ hTyy_old,
+    const float* __restrict__ hTzz_old, const float* __restrict__ hTyz_old,
+    const float* __restrict__ hTxz_old, const float* __restrict__ hTxy_old,
+    float* __restrict__ hTxx, float* __restrict__ hTyy,
+    float* __restrict__ hTzz, float* __restrict__ hTyz,
+    float* __restrict__ hTxz, float* __restrict__ hTxy,
+    const float* __restrict__ xi_x, const float* __restrict__ xi_y,
+    const float* __restrict__ xi_z,
+    const float* __restrict__ et_x, const float* __restrict__ et_y,
+    const float* __restrict__ et_z,
+    const float* __restrict__ zt_x, const float* __restrict__ zt_y,
+    const float* __restrict__ zt_z,
+    const float* __restrict__ lam3d, const float* __restrict__ mu3d,
+    const float* __restrict__ matVx2Vz,
+    const float* __restrict__ matVy2Vz,
+    int isfree, int i0, int iy, int iz, int nj1, int nk1, int ny,
+    size_t siz_iy, size_t siz_iz, size_t siz_slice_yz,
+    int jdir, int kdir, int km,
+    const float* DxVx, const float* DxVy, const float* DxVz,
+    float* DyVx, float* DyVy, float* DyVz,
+    float* DzVx, float* DzVy, float* DzVz) {
+  size_t iptr;
+  size_t idx;
+  float* Vx_ptr;
+  float* Vy_ptr;
+  float* Vz_ptr;
+  float lam, mu, lam2mu;
+  float xix, xiy, xiz;
+  float etx, ety, etz;
+  float ztx, zty, ztz;
+  (void)hTxx_old; (void)hTyy_old; (void)hTzz_old;
+  (void)hTyz_old; (void)hTxz_old; (void)hTxy_old;
+  // Shared tail for the forward/backward fault stress kernels: apply the
+  // y/z derivatives, free-surface Dz conversion and Hooke's law at all
+  // eight fault-neighborhood points.
+    for (int n = 0; n < 8 ; n++)
+    {
+      // n =  0  1  2  3  4  5  6  7
+      // m = -3 -2 -1 -0 +0 +1 +2 +3
+      int m;
+      if(n < 4){
+        m = n-3;
+      }else{
+        m = n-4;
+      }
+      if(m==0) continue; // do not update i0
+
+      iptr = (i0+m) + (iy+nj1) * siz_iy + (iz+nk1) * siz_iz;
+      Vx_ptr = const_cast<float*>(Vx) + iptr;
+      Vy_ptr = const_cast<float*>(Vy) + iptr;
+      Vz_ptr = const_cast<float*>(Vz) + iptr;
+      M_FD_SHIFT_PTR_MACDRP(DyVx[n],Vx_ptr,siz_iy,jdir);
+      M_FD_SHIFT_PTR_MACDRP(DyVy[n],Vy_ptr,siz_iy,jdir);
+      M_FD_SHIFT_PTR_MACDRP(DyVz[n],Vz_ptr,siz_iy,jdir);
+
+      M_FD_SHIFT_PTR_MACDRP(DzVx[n],Vx_ptr,siz_iz,kdir);
+      M_FD_SHIFT_PTR_MACDRP(DzVy[n],Vy_ptr,siz_iz,kdir);
+      M_FD_SHIFT_PTR_MACDRP(DzVz[n],Vz_ptr,siz_iz,kdir);
+
+      idx = ((i0+m) + (iy+nj1) * siz_iy)*9;
+      if(isfree==1 && km==0)
+      {
+        DzVx[n] = matVx2Vz[idx + 3*0 + 0] * DxVx[n]
+                + matVx2Vz[idx + 3*0 + 1] * DxVy[n]
+                + matVx2Vz[idx + 3*0 + 2] * DxVz[n]
+                + matVy2Vz[idx + 3*0 + 0] * DyVx[n]
+                + matVy2Vz[idx + 3*0 + 1] * DyVy[n]
+                + matVy2Vz[idx + 3*0 + 2] * DyVz[n];
+
+        DzVy[n] = matVx2Vz[idx + 3*1 + 0] * DxVx[n]
+                + matVx2Vz[idx + 3*1 + 1] * DxVy[n]
+                + matVx2Vz[idx + 3*1 + 2] * DxVz[n]
+                + matVy2Vz[idx + 3*1 + 0] * DyVx[n]
+                + matVy2Vz[idx + 3*1 + 1] * DyVy[n]
+                + matVy2Vz[idx + 3*1 + 2] * DyVz[n];
+
+        DzVz[n] = matVx2Vz[idx + 3*2 + 0] * DxVx[n]
+                + matVx2Vz[idx + 3*2 + 1] * DxVy[n]
+                + matVx2Vz[idx + 3*2 + 2] * DxVz[n]
+                + matVy2Vz[idx + 3*2 + 0] * DyVx[n]
+                + matVy2Vz[idx + 3*2 + 1] * DyVy[n]
+                + matVy2Vz[idx + 3*2 + 2] * DyVz[n];
+      } 
+
+      if(isfree==1 && km==1){
+        M_FD_SHIFT_PTR_MAC22(DzVx[n],Vx_ptr,siz_iz,kdir);
+        M_FD_SHIFT_PTR_MAC22(DzVy[n],Vy_ptr,siz_iz,kdir);
+        M_FD_SHIFT_PTR_MAC22(DzVz[n],Vz_ptr,siz_iz,kdir);
+      }
+      if(isfree==1 && km==2){
+        M_FD_SHIFT_PTR_MAC24(DzVx[n],Vx_ptr,siz_iz,kdir);
+        M_FD_SHIFT_PTR_MAC24(DzVy[n],Vy_ptr,siz_iz,kdir);
+        M_FD_SHIFT_PTR_MAC24(DzVz[n],Vz_ptr,siz_iz,kdir);
+      }
+
+      iptr = (i0+m) + (iy+nj1) * siz_iy + (iz+nk1) * siz_iz;
+      lam = lam3d[iptr]; mu = mu3d[iptr];
+      lam2mu  = lam + 2.0*mu;
+      xix = xi_x[iptr]; xiy = xi_y[iptr]; xiz = xi_z[iptr];
+      etx = et_x[iptr]; ety = et_y[iptr]; etz = et_z[iptr];
+      ztx = zt_x[iptr]; zty = zt_y[iptr]; ztz = zt_z[iptr];
+
+      hTxx[iptr] =   lam2mu * ( xix*DxVx[n] + etx*DyVx[n] + ztx*DzVx[n])
+                   + lam    * ( xiy*DxVy[n] + ety*DyVy[n] + zty*DzVy[n]
+                               +xiz*DxVz[n] + etz*DyVz[n] + ztz*DzVz[n]);
+
+      hTyy[iptr] =    lam2mu * ( xiy*DxVy[n] + ety*DyVy[n] + zty*DzVy[n])
+                    + lam    * ( xix*DxVx[n] + etx*DyVx[n] + ztx*DzVx[n]
+                                +xiz*DxVz[n] + etz*DyVz[n] + ztz*DzVz[n]);
+
+      hTzz[iptr] =    lam2mu * ( xiz*DxVz[n] + etz*DyVz[n] + ztz*DzVz[n])
+                    + lam    * ( xix*DxVx[n] + etx*DyVx[n] + ztx*DzVx[n]
+                                +xiy*DxVy[n] + ety*DyVy[n] + zty*DzVy[n]);
+
+      hTxy[iptr] =  mu * (xiy*DxVx[n] + xix*DxVy[n] 
+                       +  ety*DyVx[n] + etx*DyVy[n] 
+                       +  zty*DzVx[n] + ztx*DzVy[n] );
+
+      hTxz[iptr] =  mu * (xiz*DxVx[n] + xix*DxVz[n] 
+                       +  etz*DyVx[n] + etx*DyVz[n] 
+                       +  ztz*DzVx[n] + ztx*DzVz[n] ); 
+
+      hTyz[iptr] =  mu * (xiz*DxVy[n] + xiy*DxVz[n] 
+                       +  etz*DyVy[n] + ety*DyVz[n] 
+                       +  ztz*DzVy[n] + zty*DzVz[n] );
+    }
+}
+
+
 // Forward declarations for kernels defined in this file.
 __global__
 void sv_curv_col_el_iso_rhs_fault_velo_gpu(
@@ -1119,97 +1251,14 @@ void sv_curv_col_el_iso_rhs_fault_stress_F_gpu(
     iptr_f = (iy+nj1) + (iz+nk1) * ny + 0 * siz_slice_yz;  vec_5[4] = f_Vz[iptr_f];
     VEC_DRP_F(DxVz[0], vec_5);
 
-    for (int n = 0; n < 8 ; n++)
-    {
-      // n =  0  1  2  3  4  5  6  7
-      // m = -3 -2 -1 -0 +0 +1 +2 +3
-      int m;
-      if(n < 4){
-        m = n-3;
-      }else{
-        m = n-4;
-      }
-      if(m==0) continue; // do not update i0
-
-      iptr = (i0+m) + (iy+nj1) * siz_iy + (iz+nk1) * siz_iz;
-      Vx_ptr = Vx + iptr;
-      Vy_ptr = Vy + iptr;
-      Vz_ptr = Vz + iptr;
-      M_FD_SHIFT_PTR_MACDRP(DyVx[n],Vx_ptr,siz_iy,jdir);
-      M_FD_SHIFT_PTR_MACDRP(DyVy[n],Vy_ptr,siz_iy,jdir);
-      M_FD_SHIFT_PTR_MACDRP(DyVz[n],Vz_ptr,siz_iy,jdir);
-
-      M_FD_SHIFT_PTR_MACDRP(DzVx[n],Vx_ptr,siz_iz,kdir);
-      M_FD_SHIFT_PTR_MACDRP(DzVy[n],Vy_ptr,siz_iz,kdir);
-      M_FD_SHIFT_PTR_MACDRP(DzVz[n],Vz_ptr,siz_iz,kdir);
-
-      idx = ((i0+m) + (iy+nj1) * siz_iy)*9;
-      if(isfree==1 && km==0)
-      {
-        DzVx[n] = matVx2Vz[idx + 3*0 + 0] * DxVx[n]
-                + matVx2Vz[idx + 3*0 + 1] * DxVy[n]
-                + matVx2Vz[idx + 3*0 + 2] * DxVz[n]
-                + matVy2Vz[idx + 3*0 + 0] * DyVx[n]
-                + matVy2Vz[idx + 3*0 + 1] * DyVy[n]
-                + matVy2Vz[idx + 3*0 + 2] * DyVz[n];
-
-        DzVy[n] = matVx2Vz[idx + 3*1 + 0] * DxVx[n]
-                + matVx2Vz[idx + 3*1 + 1] * DxVy[n]
-                + matVx2Vz[idx + 3*1 + 2] * DxVz[n]
-                + matVy2Vz[idx + 3*1 + 0] * DyVx[n]
-                + matVy2Vz[idx + 3*1 + 1] * DyVy[n]
-                + matVy2Vz[idx + 3*1 + 2] * DyVz[n];
-
-        DzVz[n] = matVx2Vz[idx + 3*2 + 0] * DxVx[n]
-                + matVx2Vz[idx + 3*2 + 1] * DxVy[n]
-                + matVx2Vz[idx + 3*2 + 2] * DxVz[n]
-                + matVy2Vz[idx + 3*2 + 0] * DyVx[n]
-                + matVy2Vz[idx + 3*2 + 1] * DyVy[n]
-                + matVy2Vz[idx + 3*2 + 2] * DyVz[n];
-      } 
-
-      if(isfree==1 && km==1){
-        M_FD_SHIFT_PTR_MAC22(DzVx[n],Vx_ptr,siz_iz,kdir);
-        M_FD_SHIFT_PTR_MAC22(DzVy[n],Vy_ptr,siz_iz,kdir);
-        M_FD_SHIFT_PTR_MAC22(DzVz[n],Vz_ptr,siz_iz,kdir);
-      }
-      if(isfree==1 && km==2){
-        M_FD_SHIFT_PTR_MAC24(DzVx[n],Vx_ptr,siz_iz,kdir);
-        M_FD_SHIFT_PTR_MAC24(DzVy[n],Vy_ptr,siz_iz,kdir);
-        M_FD_SHIFT_PTR_MAC24(DzVz[n],Vz_ptr,siz_iz,kdir);
-      }
-
-      iptr = (i0+m) + (iy+nj1) * siz_iy + (iz+nk1) * siz_iz;
-      lam = lam3d[iptr]; mu = mu3d[iptr];
-      lam2mu  = lam + 2.0*mu;
-      xix = xi_x[iptr]; xiy = xi_y[iptr]; xiz = xi_z[iptr];
-      etx = et_x[iptr]; ety = et_y[iptr]; etz = et_z[iptr];
-      ztx = zt_x[iptr]; zty = zt_y[iptr]; ztz = zt_z[iptr];
-
-      hTxx[iptr] =   lam2mu * ( xix*DxVx[n] + etx*DyVx[n] + ztx*DzVx[n])
-                   + lam    * ( xiy*DxVy[n] + ety*DyVy[n] + zty*DzVy[n]
-                               +xiz*DxVz[n] + etz*DyVz[n] + ztz*DzVz[n]);
-
-      hTyy[iptr] =    lam2mu * ( xiy*DxVy[n] + ety*DyVy[n] + zty*DzVy[n])
-                    + lam    * ( xix*DxVx[n] + etx*DyVx[n] + ztx*DzVx[n]
-                                +xiz*DxVz[n] + etz*DyVz[n] + ztz*DzVz[n]);
-
-      hTzz[iptr] =    lam2mu * ( xiz*DxVz[n] + etz*DyVz[n] + ztz*DzVz[n])
-                    + lam    * ( xix*DxVx[n] + etx*DyVx[n] + ztx*DzVx[n]
-                                +xiy*DxVy[n] + ety*DyVy[n] + zty*DzVy[n]);
-
-      hTxy[iptr] =  mu * (xiy*DxVx[n] + xix*DxVy[n] 
-                       +  ety*DyVx[n] + etx*DyVy[n] 
-                       +  zty*DzVx[n] + ztx*DzVy[n] );
-
-      hTxz[iptr] =  mu * (xiz*DxVx[n] + xix*DxVz[n] 
-                       +  etz*DyVx[n] + etx*DyVz[n] 
-                       +  ztz*DzVx[n] + ztx*DzVz[n] ); 
-
-      hTyz[iptr] =  mu * (xiz*DxVy[n] + xiy*DxVz[n] 
-                       +  etz*DyVy[n] + ety*DyVz[n] 
-                       +  ztz*DzVy[n] + zty*DzVz[n] );
-    } 
+    fault_stress_update_tail(
+        Vx, Vy, Vz, hTxx, hTyy, hTzz, hTyz, hTxz, hTxy,
+        hTxx, hTyy, hTzz, hTyz, hTxz, hTxy,
+        xi_x, xi_y, xi_z, et_x, et_y, et_z, zt_x, zt_y, zt_z,
+        lam3d, mu3d, matVx2Vz, matVy2Vz,
+        isfree, i0, static_cast<int>(iy), static_cast<int>(iz),
+        nj1, nk1, ny, siz_iy, siz_iz, siz_slice_yz, jdir, kdir, km,
+        DxVx, DxVy, DxVz, DyVx, DyVy, DyVz, DzVx, DzVy, DzVz); 
   } 
 
   return;
@@ -1841,96 +1890,14 @@ void sv_curv_col_el_iso_rhs_fault_stress_B_gpu(
     iptr = (i0+4) + (iy+nj1) * siz_iy + (iz+nk1) * siz_iz; vec_5[4] = Vz[iptr];
     VEC_DRP_B(DxVz[7], vec_5);
 
-    for (int n = 0; n < 8 ; n++)
-    {
-      // n =  0  1  2  3  4  5  6  7
-      // m = -3 -2 -1 -0 +0 +1 +2 +3
-      int m;
-      if(n < 4){
-        m = n-3;
-      }else{
-        m = n-4;
-      }
-      if(m==0) continue; // do not update i0, n=3,4
-
-      iptr = (i0+m) + (iy+nj1) * siz_iy + (iz+nk1) * siz_iz;
-      Vx_ptr = Vx + iptr;
-      Vy_ptr = Vy + iptr;
-      Vz_ptr = Vz + iptr;
-      M_FD_SHIFT_PTR_MACDRP(DyVx[n],Vx_ptr,siz_iy,jdir);
-      M_FD_SHIFT_PTR_MACDRP(DyVy[n],Vy_ptr,siz_iy,jdir);
-      M_FD_SHIFT_PTR_MACDRP(DyVz[n],Vz_ptr,siz_iy,jdir);
-
-      M_FD_SHIFT_PTR_MACDRP(DzVx[n],Vx_ptr,siz_iz,kdir);
-      M_FD_SHIFT_PTR_MACDRP(DzVy[n],Vy_ptr,siz_iz,kdir);
-      M_FD_SHIFT_PTR_MACDRP(DzVz[n],Vz_ptr,siz_iz,kdir);
-
-      idx = ((i0+m) + (iy+nj1) * siz_iy)*9;
-      if(isfree==1 && km==0){
-        DzVx[n] = matVx2Vz[idx + 3*0 + 0] * DxVx[n]
-                + matVx2Vz[idx + 3*0 + 1] * DxVy[n]
-                + matVx2Vz[idx + 3*0 + 2] * DxVz[n]
-                + matVy2Vz[idx + 3*0 + 0] * DyVx[n]
-                + matVy2Vz[idx + 3*0 + 1] * DyVy[n]
-                + matVy2Vz[idx + 3*0 + 2] * DyVz[n];
-
-        DzVy[n] = matVx2Vz[idx + 3*1 + 0] * DxVx[n]
-                + matVx2Vz[idx + 3*1 + 1] * DxVy[n]
-                + matVx2Vz[idx + 3*1 + 2] * DxVz[n]
-                + matVy2Vz[idx + 3*1 + 0] * DyVx[n]
-                + matVy2Vz[idx + 3*1 + 1] * DyVy[n]
-                + matVy2Vz[idx + 3*1 + 2] * DyVz[n];
-
-        DzVz[n] = matVx2Vz[idx + 3*2 + 0] * DxVx[n]
-                + matVx2Vz[idx + 3*2 + 1] * DxVy[n]
-                + matVx2Vz[idx + 3*2 + 2] * DxVz[n]
-                + matVy2Vz[idx + 3*2 + 0] * DyVx[n]
-                + matVy2Vz[idx + 3*2 + 1] * DyVy[n]
-                + matVy2Vz[idx + 3*2 + 2] * DyVz[n] ;
-      } 
-
-      if(isfree==1 && km==1){
-        M_FD_SHIFT_PTR_MAC22(DzVx[n],Vx_ptr,siz_iz,kdir);
-        M_FD_SHIFT_PTR_MAC22(DzVy[n],Vy_ptr,siz_iz,kdir);
-        M_FD_SHIFT_PTR_MAC22(DzVz[n],Vz_ptr,siz_iz,kdir);
-      }
-      if(isfree==1 && km==2){
-        M_FD_SHIFT_PTR_MAC24(DzVx[n],Vx_ptr,siz_iz,kdir);
-        M_FD_SHIFT_PTR_MAC24(DzVy[n],Vy_ptr,siz_iz,kdir);
-        M_FD_SHIFT_PTR_MAC24(DzVz[n],Vz_ptr,siz_iz,kdir);
-      }
-
-      iptr = (i0+m) + (iy+nj1) * siz_iy + (iz+nk1) * siz_iz;
-      lam = lam3d[iptr]; mu = mu3d[iptr];
-      lam2mu  = lam + 2.0*mu;
-      xix = xi_x[iptr]; xiy = xi_y[iptr]; xiz = xi_z[iptr];
-      etx = et_x[iptr]; ety = et_y[iptr]; etz = et_z[iptr];
-      ztx = zt_x[iptr]; zty = zt_y[iptr]; ztz = zt_z[iptr];
-
-      hTxx[iptr] =   lam2mu * ( xix*DxVx[n] + etx*DyVx[n] + ztx*DzVx[n])
-                   + lam    * ( xiy*DxVy[n] + ety*DyVy[n] + zty*DzVy[n]
-                               +xiz*DxVz[n] + etz*DyVz[n] + ztz*DzVz[n]);
-
-      hTyy[iptr] =    lam2mu * ( xiy*DxVy[n] + ety*DyVy[n] + zty*DzVy[n])
-                    + lam    * ( xix*DxVx[n] + etx*DyVx[n] + ztx*DzVx[n]
-                                +xiz*DxVz[n] + etz*DyVz[n] + ztz*DzVz[n]);
-
-      hTzz[iptr] =    lam2mu * ( xiz*DxVz[n] + etz*DyVz[n] + ztz*DzVz[n])
-                    + lam    * ( xix*DxVx[n] + etx*DyVx[n] + ztx*DzVx[n]
-                                +xiy*DxVy[n] + ety*DyVy[n] + zty*DzVy[n]);
-
-      hTxy[iptr] =  mu * (xiy*DxVx[n] + xix*DxVy[n] 
-                       +  ety*DyVx[n] + etx*DyVy[n] 
-                       +  zty*DzVx[n] + ztx*DzVy[n] );
-
-      hTxz[iptr] =  mu * (xiz*DxVx[n] + xix*DxVz[n] 
-                       +  etz*DyVx[n] + etx*DyVz[n] 
-                       +  ztz*DzVx[n] + ztx*DzVz[n] ); 
-
-      hTyz[iptr] =  mu * (xiz*DxVy[n] + xiy*DxVz[n] 
-                       +  etz*DyVy[n] + ety*DyVz[n] 
-                       +  ztz*DzVy[n] + zty*DzVz[n] );
-    } 
+    fault_stress_update_tail(
+        Vx, Vy, Vz, hTxx, hTyy, hTzz, hTyz, hTxz, hTxy,
+        hTxx, hTyy, hTzz, hTyz, hTxz, hTxy,
+        xi_x, xi_y, xi_z, et_x, et_y, et_z, zt_x, zt_y, zt_z,
+        lam3d, mu3d, matVx2Vz, matVy2Vz,
+        isfree, i0, static_cast<int>(iy), static_cast<int>(iz),
+        nj1, nk1, ny, siz_iy, siz_iz, siz_slice_yz, jdir, kdir, km,
+        DxVx, DxVy, DxVz, DyVx, DyVy, DyVz, DzVx, DzVy, DzVz); 
   } 
   return;
 }

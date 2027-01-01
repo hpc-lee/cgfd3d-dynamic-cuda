@@ -7,6 +7,7 @@ from typing import Any, Dict
 import torch
 
 from .contract import solver_ncmp
+from ..boundary import top_free_flag
 from ..fault import (
     FAULT_FACE_MATRICES,
     FAULT_PLANE_MATRICES,
@@ -102,7 +103,18 @@ def simulation_setup(
     boundary = params["boundary"]
     bdata = params["boundary_data"]
     pml_rows = bdata["pml"]
-    top_free = int(boundary["z_top"]["free_surf"]) == 1
+    # Local physical free surface controls the wavefield boundary kernels;
+    # the global flag is shared with the fault setup for consistency checks.
+    top_free = bool(top_free_flag(boundary))
+    top_free_global = bool(int(params.get(
+        "top_free_global", int(top_free)
+    )))
+    fault = getattr(inputs, "fault", None)
+    if fault is not None and int(fault.is_free) != int(top_free_global):
+        raise RuntimeError(
+            "inconsistent global free-surface flag between configuration "
+            f"({int(top_free_global)}) and fault.is_free ({int(fault.is_free)})"
+        )
     medium_kind = _scalar_int(md.kind)
     visco_kind = int(getattr(md, "visco_kind", 0))
     nmaxwell = int(getattr(md, "nmaxwell", 0))

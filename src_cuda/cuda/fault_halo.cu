@@ -221,6 +221,14 @@ __global__ void __launch_bounds__(256) fault_out_unpack_z_kernel(
 
 } // namespace
 
+static void fault_halo_wait_previous(FaultHaloState* st) {
+  if (st->unpack_pending) {
+    cuda_check(cudaEventSynchronize(st->unpack_done),
+               "wait previous fault unpack");
+    st->unpack_pending = 0;
+  }
+}
+
 void fault_halo_create(
     FaultHaloState* st, int nfault,
     int ny, int nz, int nj, int nk,
@@ -237,7 +245,19 @@ void fault_halo_create(
   st->nj2 = nj2;
   st->nk1 = nk1;
   st->nk2 = nk2;
-  st->ghost = 3;
+  const int gy_low = nj1;
+  const int gy_high = ny - 1 - nj2;
+  const int gz_low = nk1;
+  const int gz_high = nz - 1 - nk2;
+  if (gy_low <= 0 || gy_low != gy_high ||
+      gz_low <= 0 || gz_low != gz_high || gy_low != gz_low) {
+    throw std::runtime_error(
+        "fault halo ghost count must be the same positive value on all "
+        "four y/z ghost sides");
+  }
+  // Derivative stencil ghost count derived from the grid layout (3 for the
+  // current 7-point centered stencil), rather than a separate magic number.
+  st->ghost = gy_low;
   st->neigh_y_low = (neigh_y_low < 0) ? MPI_PROC_NULL : neigh_y_low;
   st->neigh_y_high = (neigh_y_high < 0) ? MPI_PROC_NULL : neigh_y_high;
   st->neigh_z_low = (neigh_z_low < 0) ? MPI_PROC_NULL : neigh_z_low;
@@ -247,9 +267,13 @@ void fault_halo_create(
   st->per_fault_y = static_cast<size_t>(st->ghost) * 18
                   * static_cast<size_t>(nk);
   st->per_fault_z = static_cast<size_t>(st->ghost) * 18
-                  * static_cast<size_t>(st->ny);
+                  * static_cast<size_t>(ny);
   st->count_y = st->per_fault_y * static_cast<size_t>(nfault);
   st->count_z = st->per_fault_z * static_cast<size_t>(nfault);
+  for (int i = 0; i < 4; ++i) {
+    st->rreq[i] = MPI_REQUEST_NULL;
+    st->sreq[i] = MPI_REQUEST_NULL;
+  }
   if (st->neigh_y_low == MPI_PROC_NULL && st->neigh_y_high == MPI_PROC_NULL &&
       st->neigh_z_low == MPI_PROC_NULL && st->neigh_z_high == MPI_PROC_NULL) {
     st->active = 0;
@@ -299,10 +323,30 @@ void fault_halo_create(
                         st->out_count_z * sizeof(float)), "malloc out_recv_z1");
   cuda_check(cudaMalloc(reinterpret_cast<void**>(&st->out_recv_z2),
                         st->out_count_z * sizeof(float)), "malloc out_recv_z2");
+  cuda_check(cudaStreamCreateWithFlags(&st->stream, cudaStreamNonBlocking),
+             "fault halo stream");
+  cuda_check(cudaEventCreateWithFlags(&st->compute_done,
+                                      cudaEventDisableTiming),
+             "fault halo compute event");
+  cuda_check(cudaEventCreateWithFlags(&st->pack_done,
+                                      cudaEventDisableTiming),
+             "fault halo pack event");
+  cuda_check(cudaEventCreateWithFlags(&st->unpack_done,
+                                      cudaEventDisableTiming),
+             "fault halo unpack event");
+  st->unpack_pending = 0;
   st->active = 1;
 }
 
 void fault_halo_destroy(FaultHaloState* st) {
+  if (st->active && st->unpack_pending) {
+    cuda_check(cudaEventSynchronize(st->unpack_done), "fault destroy sync");
+    st->unpack_pending = 0;
+  }
+  if (st->stream != nullptr) cudaStreamDestroy(st->stream);
+  if (st->compute_done != nullptr) cudaEventDestroy(st->compute_done);
+  if (st->pack_done != nullptr) cudaEventDestroy(st->pack_done);
+  if (st->unpack_done != nullptr) cudaEventDestroy(st->unpack_done);
   if (st->send_y1 != nullptr) cudaFree(st->send_y1);
   if (st->send_y2 != nullptr) cudaFree(st->send_y2);
   if (st->send_z1 != nullptr) cudaFree(st->send_z1);
@@ -322,180 +366,198 @@ void fault_halo_destroy(FaultHaloState* st) {
   *st = FaultHaloState{};
 }
 
-void fault_halo_exchange(FaultHaloState* st, float* f_level) {
-  if (!st->active || f_level == nullptr) return;
-  const int ny1_g = st->ghost;
-  const int ny2_g = st->ghost;
-  const int nz1_g = st->ghost;
-  const int nz2_g = st->ghost;
-  const int ncmp = 9;
-  const int full_ny = st->ny;
-  const size_t slice = st->siz_slice_yz;
+void fault_halo_begin(FaultHaloState* st) {
+  if (!st->active) return;
+  fault_halo_wait_previous(st);
+  const int cy = static_cast<int>(st->count_y);
+  const int cz = static_cast<int>(st->count_z);
+  for (int i = 0; i < 4; ++i) {
+    st->rreq[i] = MPI_REQUEST_NULL;
+    st->sreq[i] = MPI_REQUEST_NULL;
+  }
+  if (st->neigh_y_low != MPI_PROC_NULL) {
+    mpi_check(MPI_Irecv(st->recv_y1, cy, MPI_FLOAT, st->neigh_y_low,
+                        420, MPI_COMM_WORLD, &st->rreq[0]), "irecv y1");
+  }
+  if (st->neigh_y_high != MPI_PROC_NULL) {
+    mpi_check(MPI_Irecv(st->recv_y2, cy, MPI_FLOAT, st->neigh_y_high,
+                        410, MPI_COMM_WORLD, &st->rreq[1]), "irecv y2");
+  }
+  if (st->neigh_z_low != MPI_PROC_NULL) {
+    mpi_check(MPI_Irecv(st->recv_z1, cz, MPI_FLOAT, st->neigh_z_low,
+                        440, MPI_COMM_WORLD, &st->rreq[2]), "irecv z1");
+  }
+  if (st->neigh_z_high != MPI_PROC_NULL) {
+    mpi_check(MPI_Irecv(st->recv_z2, cz, MPI_FLOAT, st->neigh_z_high,
+                        430, MPI_COMM_WORLD, &st->rreq[3]), "irecv z2");
+  }
+}
 
-  // Step 1: y faces over physical k rows.
+void fault_halo_send(FaultHaloState* st, float* f_level) {
+  if (!st->active || f_level == nullptr) return;
+  const int ncmp = 9;
+  const int ghost = st->ghost;
+  const size_t slice = st->siz_slice_yz;
+  // Wait for the default-stream stage computation, then pack y ghosts on the
+  // dedicated halo stream.
+  cuda_check(cudaEventRecord(st->compute_done, 0),
+             "record fault compute_done");
+  cuda_check(cudaStreamWaitEvent(st->stream, st->compute_done, 0),
+             "fault stream wait compute_done");
   {
-    dim3 block(ny1_g, 8);
-    dim3 grid((ny1_g + block.x - 1) / block.x,
+    dim3 block(ghost, 8);
+    dim3 grid((ghost + block.x - 1) / block.x,
               (st->nk + block.y - 1) / block.y);
     for (int id = 0; id < st->nfault; ++id) {
-      fault_pack_y1_kernel<<<grid, block>>>(
+      fault_pack_y1_kernel<<<grid, block, 0, st->stream>>>(
           f_level + static_cast<size_t>(id) * st->siz_ilevel,
           st->send_y1 + static_cast<size_t>(id) * st->per_fault_y,
-          slice, ncmp, st->ny, st->nj1, st->nk1, ny1_g, st->nk);
-    }
-  }
-  {
-    dim3 block(ny2_g, 8);
-    dim3 grid((ny2_g + block.x - 1) / block.x,
-              (st->nk + block.y - 1) / block.y);
-    for (int id = 0; id < st->nfault; ++id) {
-      fault_pack_y2_kernel<<<grid, block>>>(
+          slice, ncmp, st->ny, st->nj1, st->nk1, ghost, st->nk);
+      fault_pack_y2_kernel<<<grid, block, 0, st->stream>>>(
           f_level + static_cast<size_t>(id) * st->siz_ilevel,
           st->send_y2 + static_cast<size_t>(id) * st->per_fault_y,
-          slice, ncmp, st->ny, st->nj1, st->nj2, st->nk1, ny2_g, st->nk);
+          slice, ncmp, st->ny, st->nj1, st->nj2, st->nk1, ghost, st->nk);
     }
   }
-  cuda_check(cudaDeviceSynchronize(), "y pack sync");
-  {
-    MPI_Request reqs[4];
-    int nreq = 0;
-    const int count_y = static_cast<int>(st->count_y);
-    if (st->neigh_y_low != MPI_PROC_NULL) {
-      mpi_check(MPI_Irecv(st->recv_y1, count_y, MPI_FLOAT,
-                          st->neigh_y_low, 420, MPI_COMM_WORLD,
-                          &reqs[nreq++]), "irecv y1");
-    }
-    if (st->neigh_y_high != MPI_PROC_NULL) {
-      mpi_check(MPI_Irecv(st->recv_y2, count_y, MPI_FLOAT,
-                          st->neigh_y_high, 410, MPI_COMM_WORLD,
-                          &reqs[nreq++]), "irecv y2");
-    }
-    if (st->neigh_y_low != MPI_PROC_NULL) {
-      mpi_check(MPI_Isend(st->send_y1, count_y, MPI_FLOAT,
-                          st->neigh_y_low, 410, MPI_COMM_WORLD,
-                          &reqs[nreq++]), "isend y1");
-    }
-    if (st->neigh_y_high != MPI_PROC_NULL) {
-      mpi_check(MPI_Isend(st->send_y2, count_y, MPI_FLOAT,
-                          st->neigh_y_high, 420, MPI_COMM_WORLD,
-                          &reqs[nreq++]), "isend y2");
-    }
-    if (nreq > 0) {
-      mpi_check(MPI_Waitall(nreq, reqs, MPI_STATUSES_IGNORE),
-                "waitall y");
-    }
+  cuda_check(cudaGetLastError(), "fault pack y launch");
+  cuda_check(cudaEventRecord(st->pack_done, st->stream),
+             "record fault pack_done y");
+  cuda_check(cudaEventSynchronize(st->pack_done),
+             "sync fault pack_done y");
+  const int cy = static_cast<int>(st->count_y);
+  if (st->neigh_y_low != MPI_PROC_NULL) {
+    mpi_check(MPI_Isend(st->send_y1, cy, MPI_FLOAT, st->neigh_y_low,
+                        410, MPI_COMM_WORLD, &st->sreq[0]), "isend y1");
+  }
+  if (st->neigh_y_high != MPI_PROC_NULL) {
+    mpi_check(MPI_Isend(st->send_y2, cy, MPI_FLOAT, st->neigh_y_high,
+                        420, MPI_COMM_WORLD, &st->sreq[1]), "isend y2");
+  }
+}
+
+void fault_halo_finish(FaultHaloState* st, float* f_level) {
+  if (!st->active || f_level == nullptr) return;
+  const int ncmp = 9;
+  const int ghost = st->ghost;
+  const size_t slice = st->siz_slice_yz;
+  const int full_ny = st->ny;
+
+  // y face: wait receives/sends, unpack y, then pack z on the same stream
+  // (stream ordering supplies fresh y ghosts for the diagonal z corners).
+  if (st->rreq[0] != MPI_REQUEST_NULL) {
+    mpi_check(MPI_Wait(&st->rreq[0], MPI_STATUS_IGNORE),
+              "wait irecv y1");
+  }
+  if (st->rreq[1] != MPI_REQUEST_NULL) {
+    mpi_check(MPI_Wait(&st->rreq[1], MPI_STATUS_IGNORE),
+              "wait irecv y2");
+  }
+  if (st->sreq[0] != MPI_REQUEST_NULL) {
+    mpi_check(MPI_Wait(&st->sreq[0], MPI_STATUS_IGNORE), "wait isend y1");
+  }
+  if (st->sreq[1] != MPI_REQUEST_NULL) {
+    mpi_check(MPI_Wait(&st->sreq[1], MPI_STATUS_IGNORE), "wait isend y2");
   }
   {
-    dim3 block(ny2_g, 8);
-    dim3 grid((ny2_g + block.x - 1) / block.x,
+    dim3 block(ghost, 8);
+    dim3 grid((ghost + block.x - 1) / block.x,
               (st->nk + block.y - 1) / block.y);
     for (int id = 0; id < st->nfault; ++id) {
-      fault_unpack_y1_kernel<<<grid, block>>>(
+      fault_unpack_y1_kernel<<<grid, block, 0, st->stream>>>(
           f_level + static_cast<size_t>(id) * st->siz_ilevel,
           st->recv_y1 + static_cast<size_t>(id) * st->per_fault_y,
-          slice, ncmp, st->ny, st->nj1, st->nk1, ny2_g, st->nk,
+          slice, ncmp, st->ny, st->nj1, st->nk1, ghost, st->nk,
           st->neigh_y_low != MPI_PROC_NULL ? 1 : 0);
-    }
-  }
-  {
-    dim3 block(ny1_g, 8);
-    dim3 grid((ny1_g + block.x - 1) / block.x,
-              (st->nk + block.y - 1) / block.y);
-    for (int id = 0; id < st->nfault; ++id) {
-      fault_unpack_y2_kernel<<<grid, block>>>(
+      fault_unpack_y2_kernel<<<grid, block, 0, st->stream>>>(
           f_level + static_cast<size_t>(id) * st->siz_ilevel,
           st->recv_y2 + static_cast<size_t>(id) * st->per_fault_y,
-          slice, ncmp, st->ny, st->nj2, st->nk1, ny1_g, st->nk,
+          slice, ncmp, st->ny, st->nj2, st->nk1, ghost, st->nk,
           st->neigh_y_high != MPI_PROC_NULL ? 1 : 0);
     }
   }
-  cuda_check(cudaDeviceSynchronize(), "y unpack sync");
-
-  // Step 2: z faces over the full padded y width (including fresh y ghosts)
-  // so diagonal y/z ghost corners are populated as in the wavefield halo.
   {
-    dim3 block(32, nz1_g);
+    dim3 block(32, ghost);
     dim3 grid((full_ny + block.x - 1) / block.x,
-              (nz1_g + block.y - 1) / block.y);
+              (ghost + block.y - 1) / block.y);
     for (int id = 0; id < st->nfault; ++id) {
-      fault_pack_z1_kernel<<<grid, block>>>(
+      fault_pack_z1_kernel<<<grid, block, 0, st->stream>>>(
           f_level + static_cast<size_t>(id) * st->siz_ilevel,
           st->send_z1 + static_cast<size_t>(id) * st->per_fault_z,
-          slice, ncmp, st->ny, st->nk1, full_ny, nz1_g);
-    }
-  }
-  {
-    dim3 block(32, nz2_g);
-    dim3 grid((full_ny + block.x - 1) / block.x,
-              (nz2_g + block.y - 1) / block.y);
-    for (int id = 0; id < st->nfault; ++id) {
-      fault_pack_z2_kernel<<<grid, block>>>(
+          slice, ncmp, st->ny, st->nk1, full_ny, ghost);
+      fault_pack_z2_kernel<<<grid, block, 0, st->stream>>>(
           f_level + static_cast<size_t>(id) * st->siz_ilevel,
           st->send_z2 + static_cast<size_t>(id) * st->per_fault_z,
-          slice, ncmp, st->ny, st->nk1, st->nk2, full_ny, nz2_g);
+          slice, ncmp, st->ny, st->nk1, st->nk2, full_ny, ghost);
     }
   }
-  cuda_check(cudaDeviceSynchronize(), "z pack sync");
-  {
-    MPI_Request reqs[4];
-    int nreq = 0;
-    const int count_z = static_cast<int>(st->count_z);
-    if (st->neigh_z_low != MPI_PROC_NULL) {
-      mpi_check(MPI_Irecv(st->recv_z1, count_z, MPI_FLOAT,
-                          st->neigh_z_low, 440, MPI_COMM_WORLD,
-                          &reqs[nreq++]), "irecv z1");
-    }
-    if (st->neigh_z_high != MPI_PROC_NULL) {
-      mpi_check(MPI_Irecv(st->recv_z2, count_z, MPI_FLOAT,
-                          st->neigh_z_high, 430, MPI_COMM_WORLD,
-                          &reqs[nreq++]), "irecv z2");
-    }
-    if (st->neigh_z_low != MPI_PROC_NULL) {
-      mpi_check(MPI_Isend(st->send_z1, count_z, MPI_FLOAT,
-                          st->neigh_z_low, 430, MPI_COMM_WORLD,
-                          &reqs[nreq++]), "isend z1");
-    }
-    if (st->neigh_z_high != MPI_PROC_NULL) {
-      mpi_check(MPI_Isend(st->send_z2, count_z, MPI_FLOAT,
-                          st->neigh_z_high, 440, MPI_COMM_WORLD,
-                          &reqs[nreq++]), "isend z2");
-    }
-    if (nreq > 0) {
-      mpi_check(MPI_Waitall(nreq, reqs, MPI_STATUSES_IGNORE),
-                "waitall z");
-    }
+  cuda_check(cudaGetLastError(), "fault unpack y/pack z launch");
+  cuda_check(cudaEventRecord(st->pack_done, st->stream),
+             "record fault pack_done z");
+  cuda_check(cudaEventSynchronize(st->pack_done),
+             "sync fault pack_done z");
+  const int cz = static_cast<int>(st->count_z);
+  if (st->neigh_z_low != MPI_PROC_NULL) {
+    mpi_check(MPI_Isend(st->send_z1, cz, MPI_FLOAT, st->neigh_z_low,
+                        430, MPI_COMM_WORLD, &st->sreq[2]), "isend z1");
+  }
+  if (st->neigh_z_high != MPI_PROC_NULL) {
+    mpi_check(MPI_Isend(st->send_z2, cz, MPI_FLOAT, st->neigh_z_high,
+                        440, MPI_COMM_WORLD, &st->sreq[3]), "isend z2");
+  }
+  if (st->rreq[2] != MPI_REQUEST_NULL) {
+    mpi_check(MPI_Wait(&st->rreq[2], MPI_STATUS_IGNORE),
+              "wait irecv z1");
+  }
+  if (st->rreq[3] != MPI_REQUEST_NULL) {
+    mpi_check(MPI_Wait(&st->rreq[3], MPI_STATUS_IGNORE),
+              "wait irecv z2");
+  }
+  if (st->sreq[2] != MPI_REQUEST_NULL) {
+    mpi_check(MPI_Wait(&st->sreq[2], MPI_STATUS_IGNORE), "wait isend z1");
+  }
+  if (st->sreq[3] != MPI_REQUEST_NULL) {
+    mpi_check(MPI_Wait(&st->sreq[3], MPI_STATUS_IGNORE), "wait isend z2");
   }
   {
-    dim3 block(32, nz2_g);
+    dim3 block(32, ghost);
     dim3 grid((full_ny + block.x - 1) / block.x,
-              (nz2_g + block.y - 1) / block.y);
+              (ghost + block.y - 1) / block.y);
     for (int id = 0; id < st->nfault; ++id) {
-      fault_unpack_z1_kernel<<<grid, block>>>(
+      fault_unpack_z1_kernel<<<grid, block, 0, st->stream>>>(
           f_level + static_cast<size_t>(id) * st->siz_ilevel,
           st->recv_z1 + static_cast<size_t>(id) * st->per_fault_z,
-          slice, ncmp, st->ny, st->nk1, full_ny, nz2_g,
+          slice, ncmp, st->ny, st->nk1, full_ny, ghost,
           st->neigh_z_low != MPI_PROC_NULL ? 1 : 0);
-    }
-  }
-  {
-    dim3 block(32, nz1_g);
-    dim3 grid((full_ny + block.x - 1) / block.x,
-              (nz1_g + block.y - 1) / block.y);
-    for (int id = 0; id < st->nfault; ++id) {
-      fault_unpack_z2_kernel<<<grid, block>>>(
+      fault_unpack_z2_kernel<<<grid, block, 0, st->stream>>>(
           f_level + static_cast<size_t>(id) * st->siz_ilevel,
           st->recv_z2 + static_cast<size_t>(id) * st->per_fault_z,
-          slice, ncmp, st->ny, st->nk2, full_ny, nz1_g,
+          slice, ncmp, st->ny, st->nk2, full_ny, ghost,
           st->neigh_z_high != MPI_PROC_NULL ? 1 : 0);
     }
   }
-  cuda_check(cudaGetLastError(), "z unpack launch");
-  cuda_check(cudaDeviceSynchronize(), "z unpack sync");
+  cuda_check(cudaGetLastError(), "fault unpack z launch");
+  cuda_check(cudaEventRecord(st->unpack_done, st->stream),
+             "record fault unpack_done");
+  // Make subsequent default-stream work wait for the ghost unpack without a
+  // device-wide synchronization.
+  cuda_check(cudaStreamWaitEvent(0, st->unpack_done, 0),
+             "default stream wait fault unpack");
+  st->unpack_pending = 1;
+}
 
+void fault_halo_exchange(FaultHaloState* st, float* f_level) {
+  fault_halo_begin(st);
+  fault_halo_send(st, f_level);
+  fault_halo_finish(st, f_level);
 }
 
 void fault_output_exchange(FaultHaloState* st, fault_t F) {
   if (!st->active || F.number_fault <= 0) return;
+  fault_halo_wait_previous(st);
+  cuda_check(cudaEventRecord(st->compute_done, 0),
+             "record output compute_done");
+  cuda_check(cudaStreamWaitEvent(st->stream, st->compute_done, 0),
+             "output stream wait compute_done");
   const int ghost_n = 1;
   const size_t plane = st->siz_slice_yz;
   const int full_ny = st->ny;
@@ -506,15 +568,19 @@ void fault_output_exchange(FaultHaloState* st, fault_t F) {
     dim3 grid(1, (st->nk + block.y - 1) / block.y);
     for (int id = 0; id < st->nfault; ++id) {
       float* out = F.fault_one[id].output;
-      fault_out_pack_y_kernel<<<grid, block>>>(
+      fault_out_pack_y_kernel<<<grid, block, 0, st->stream>>>(
           out, st->out_send_y1 + static_cast<size_t>(id) * st->out_per_fault_y,
           plane, st->ny, st->nj1, st->nk1, st->nk, st->nj1, ghost_n);
-      fault_out_pack_y_kernel<<<grid, block>>>(
+      fault_out_pack_y_kernel<<<grid, block, 0, st->stream>>>(
           out, st->out_send_y2 + static_cast<size_t>(id) * st->out_per_fault_y,
           plane, st->ny, st->nj1, st->nk1, st->nk, st->nj2, ghost_n);
     }
   }
-  cuda_check(cudaDeviceSynchronize(), "output y pack sync");
+  cuda_check(cudaGetLastError(), "output y pack launch");
+  cuda_check(cudaEventRecord(st->pack_done, st->stream),
+             "record output pack_done y");
+  cuda_check(cudaEventSynchronize(st->pack_done),
+             "sync output pack_done y");
   {
     const int cy = static_cast<int>(st->out_count_y);
     MPI_Request reqs[4];
@@ -544,34 +610,36 @@ void fault_output_exchange(FaultHaloState* st, fault_t F) {
     dim3 grid(1, (st->nk + block.y - 1) / block.y);
     for (int id = 0; id < st->nfault; ++id) {
       float* out = F.fault_one[id].output;
-      fault_out_unpack_y_kernel<<<grid, block>>>(
+      fault_out_unpack_y_kernel<<<grid, block, 0, st->stream>>>(
           out, st->out_recv_y1 + static_cast<size_t>(id) * st->out_per_fault_y,
           plane, st->ny, st->nj1, st->nk1, st->nk, st->nj1 - ghost_n,
           ghost_n, st->neigh_y_low != MPI_PROC_NULL ? 1 : 0);
-      fault_out_unpack_y_kernel<<<grid, block>>>(
+      fault_out_unpack_y_kernel<<<grid, block, 0, st->stream>>>(
           out, st->out_recv_y2 + static_cast<size_t>(id) * st->out_per_fault_y,
           plane, st->ny, st->nj1, st->nk1, st->nk, st->nj2 + 1,
           ghost_n, st->neigh_y_high != MPI_PROC_NULL ? 1 : 0);
     }
   }
-  cuda_check(cudaDeviceSynchronize(), "output y unpack sync");
-
-  // Step 2: z direction exchange over the full y width (including the y
-  // ghosts filled above) so diagonal ghost corners are populated as well.
+  // Step 2: z direction exchange over the full y width; stream ordering
+  // ensures the fresh y ghosts are visible to the z pack.
   {
     dim3 block(256, 1);
     dim3 grid((full_ny + block.x - 1) / block.x, 1);
     for (int id = 0; id < st->nfault; ++id) {
       float* out = F.fault_one[id].output;
-      fault_out_pack_z_kernel<<<grid, block>>>(
+      fault_out_pack_z_kernel<<<grid, block, 0, st->stream>>>(
           out, st->out_send_z1 + static_cast<size_t>(id) * st->out_per_fault_z,
           plane, st->ny, st->nk1, full_ny, st->nk1, ghost_n);
-      fault_out_pack_z_kernel<<<grid, block>>>(
+      fault_out_pack_z_kernel<<<grid, block, 0, st->stream>>>(
           out, st->out_send_z2 + static_cast<size_t>(id) * st->out_per_fault_z,
           plane, st->ny, st->nk1, full_ny, st->nk2, ghost_n);
     }
   }
-  cuda_check(cudaDeviceSynchronize(), "output z pack sync");
+  cuda_check(cudaGetLastError(), "output unpack y/pack z launch");
+  cuda_check(cudaEventRecord(st->pack_done, st->stream),
+             "record output pack_done z");
+  cuda_check(cudaEventSynchronize(st->pack_done),
+             "sync output pack_done z");
   {
     const int cz = static_cast<int>(st->out_count_z);
     MPI_Request reqs[4];
@@ -601,16 +669,20 @@ void fault_output_exchange(FaultHaloState* st, fault_t F) {
     dim3 grid((full_ny + block.x - 1) / block.x, 1);
     for (int id = 0; id < st->nfault; ++id) {
       float* out = F.fault_one[id].output;
-      fault_out_unpack_z_kernel<<<grid, block>>>(
+      fault_out_unpack_z_kernel<<<grid, block, 0, st->stream>>>(
           out, st->out_recv_z1 + static_cast<size_t>(id) * st->out_per_fault_z,
           plane, st->ny, st->nk1, full_ny, st->nk1 - ghost_n,
           ghost_n, st->neigh_z_low != MPI_PROC_NULL ? 1 : 0);
-      fault_out_unpack_z_kernel<<<grid, block>>>(
+      fault_out_unpack_z_kernel<<<grid, block, 0, st->stream>>>(
           out, st->out_recv_z2 + static_cast<size_t>(id) * st->out_per_fault_z,
           plane, st->ny, st->nk1, full_ny, st->nk2 + 1,
           ghost_n, st->neigh_z_high != MPI_PROC_NULL ? 1 : 0);
     }
   }
-  cuda_check(cudaGetLastError(), "output z unpack launch");
-  cuda_check(cudaDeviceSynchronize(), "output z unpack sync");
+  cuda_check(cudaGetLastError(), "output unpack z launch");
+  cuda_check(cudaEventRecord(st->unpack_done, st->stream),
+             "record output unpack_done");
+  cuda_check(cudaStreamWaitEvent(0, st->unpack_done, 0),
+             "default stream wait output unpack");
+  st->unpack_pending = 1;
 }

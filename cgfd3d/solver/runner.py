@@ -15,7 +15,7 @@ import torch
 from .. import _cuda as _core
 from .. import fd as fd_mod
 from .. import source as source_mod
-from ..boundary import prepare_boundary
+from ..boundary import prepare_boundary, top_free_flag
 from ..config.models import SimulationConfig
 from ..fault import fault_station_params, prepare_fault
 from ..io import source as source_io
@@ -566,7 +566,11 @@ def _run_simulation(cfg: SimulationConfig, verbose: int,
                    parallel=parallel)
     inputs = SolverInputs.from_grid_and_fd(gd, fd_tables)
     md = prepare_medium(cfg, inputs, verbose=verbose, parallel=parallel)
-    fault_data = prepare_fault(cfg, gd, md) if cfg.fault is not None else None
+    top_free_global = int(top_free_flag(cfg))
+    fault_data = (
+        prepare_fault(cfg, gd, md, top_free=top_free_global)
+        if cfg.fault is not None else None
+    )
     inputs.fault = fault_data
 
     dt, t0, steps = resolve_time(
@@ -623,6 +627,7 @@ def _run_simulation(cfg: SimulationConfig, verbose: int,
             fault_station_params(fault_data, gd, parallel)
             if fault_data is not None else []
         ),
+        "top_free_global": int(top_free_global),
     }
     fault_stations_global = (
         fault_station_params(fault_data, gd, parallel, all_stations=True)

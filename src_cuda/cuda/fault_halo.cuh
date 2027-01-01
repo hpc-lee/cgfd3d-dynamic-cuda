@@ -44,6 +44,17 @@ struct FaultHaloState {
   float* out_recv_y2 = nullptr;
   float* out_recv_z1 = nullptr;
   float* out_recv_z2 = nullptr;
+  MPI_Request rreq[4] = {
+      MPI_REQUEST_NULL, MPI_REQUEST_NULL,
+      MPI_REQUEST_NULL, MPI_REQUEST_NULL};
+  MPI_Request sreq[4] = {
+      MPI_REQUEST_NULL, MPI_REQUEST_NULL,
+      MPI_REQUEST_NULL, MPI_REQUEST_NULL};
+  cudaStream_t stream = nullptr;
+  cudaEvent_t compute_done = nullptr;
+  cudaEvent_t pack_done = nullptr;
+  cudaEvent_t unpack_done = nullptr;
+  int unpack_pending = 0;
 };
 
 void fault_halo_create(
@@ -55,10 +66,19 @@ void fault_halo_create(
 
 void fault_halo_destroy(FaultHaloState* st);
 
-// Exchange the 18 fault-wavefield planes (9 components x 2 sides) for all
-// faults on the given level buffer sized [nfault][siz_ilevel].
+// Non-blocking three-stage exchange of the 18 fault-wavefield planes (9
+// components x 2 sides) for all faults on a level buffer sized
+// [nfault][siz_ilevel].  begin() waits for the previous unpack and posts
+// receives, send() packs and starts y MPI sends, finish() unpacks y, packs
+// and exchanges z, unpacks z, and orders the default stream via events.
+void fault_halo_begin(FaultHaloState* st);
+void fault_halo_send(FaultHaloState* st, float* f_level);
+void fault_halo_finish(FaultHaloState* st, float* f_level);
+
+// Synchronous convenience wrapper (begin/send/finish).
 void fault_halo_exchange(FaultHaloState* st, float* f_level);
 
 // Exchange one ghost layer of the 9 fault output fields (Tn..Slip2) in the
-// y/z directions for fault-station interpolation across MPI partitions.
+// y/z directions for fault-station interpolation across MPI partitions,
+// using the dedicated stream and events instead of device-wide syncs.
 void fault_output_exchange(FaultHaloState* st, fault_t F);
