@@ -32,18 +32,40 @@ if str(_ROOT) not in sys.path:
 from cgfd3d.coords import ll2utm, utm2local
 from cgfd3d.io.fault import write_fault_geometry, write_initial_stress
 from preprocess.prep_fault.fault_common import (
-    _plane_to_global,
     compute_plane_metric,
     compute_stress_and_friction,
 )
 
-_CONFIG_PATH = Path(__file__).resolve().with_name("tangshan_config.json")
-
+_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config_tangshan.json"
 
 
 def load_config(path: Path) -> dict:
     with open(path, "r", encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def preprocess_section(cfg: dict) -> dict:
+    """Return the preprocessing section of a merged case configuration."""
+    if isinstance(cfg, dict) and isinstance(cfg.get("preprocess"), dict):
+        return cfg["preprocess"]
+    return cfg
+
+
+def _config_path_string(path: Path) -> str:
+    path = Path(path)
+    if path.is_absolute():
+        try:
+            return path.relative_to(_ROOT).as_posix()
+        except ValueError:
+            return str(path)
+    return path.as_posix()
+
+
+def _nearest_distance_index(arc: np.ndarray, target: float,
+                            j_min: int, j_max: int):
+    sub = arc[j_min:j_max + 1]
+    j = j_min + int(np.argmin(np.abs(sub - target)))
+    return int(j), float(arc[j])
 
 
 def _resolve_path(value: str) -> Path:
@@ -187,6 +209,7 @@ def _interp_strike(utmx: np.ndarray, utmy: np.ndarray, dl: float,
     return xq, yq, npt
 
 def build_tangshan_inputs(cfg: dict):
+    cfg = preprocess_section(cfg)
     sf = cfg["surface"]
     gc = cfg["grid"]
     st = cfg["initial_stress"]
@@ -287,15 +310,85 @@ def build_tangshan_inputs(cfg: dict):
 
     metric = compute_plane_metric(x_phys, y_phys, z_phys, dl, dw)
 
-    base_c = int(nu["center"].get("index_base", 1))
-    cj = _plane_to_global(nu["center"]["j"], base_c, 0)
-    ck = _plane_to_global(nu["center"]["k"], base_c, 0)
-    base_f = int(fr["slip_region"].get("index_base", 1))
-    j1 = _plane_to_global(fr["slip_region"]["j1"], base_f, 0)
-    j2 = _plane_to_global(fr["slip_region"]["j2"], base_f, 0)
-    k1 = _plane_to_global(fr["slip_region"]["k1"], base_f, 0)
-    k2 = _plane_to_global(fr["slip_region"]["k2"], base_f, 0)
+    gx = x_phys.numpy().astype(np.float64)
+    gy = y_phys.numpy().astype(np.float64)
+    gz = z_phys.numpy().astype(np.float64)
 
+    # Resolve physical nucleation/slip-region/station inputs to 0-based
+    # global fault-geometry indices.  Along-strike distances are measured
+    # on the top trace; depths are vertical distances below the free
+    # surface; distances from the bottom/surface use the vertical dip
+    # spacing.
+    top_s = np.concatenate((
+        [0.0], np.cumsum(np.hypot(np.diff(gx[-1]), np.diff(gy[-1])))
+    ))
+    origin_j = pad_start
+    trace_end_j = pad_start + npt_stk - 1
+    origin_arc = float(top_s[origin_j])
+    along_arc = top_s - origin_arc
+    trace_length = float(top_s[trace_end_j] - origin_arc)
+    if trace_length <= 0.0:
+        raise ValueError("surface fault trace has zero length")
+
+    sr = fr["slip_region"]
+    dist_start = float(sr["distance_from_pad_start_m"])
+    dist_end = float(sr["distance_from_pad_end_m"])
+    dist_bottom = float(sr["distance_from_bottom_m"])
+    dist_surface = float(sr["distance_from_surface_m"])
+    for label, val, upper in (
+        ("distance_from_pad_start_m", dist_start, float(top_s[-1])),
+        ("distance_from_pad_end_m", dist_end, float(top_s[-1])),
+        ("distance_from_bottom_m", dist_bottom, (nz - 1) * dw),
+        ("distance_from_surface_m", dist_surface, (nz - 1) * dw),
+    ):
+        if val < 0.0 or val > upper + 1.0e-6:
+            raise ValueError(
+                f"friction.slip_region.{label}={val} is outside [0, {upper}]"
+            )
+    j1, j1_dist = _nearest_distance_index(
+        top_s - top_s[0], dist_start, 0, ny - 1
+    )
+    j2, j2_dist = _nearest_distance_index(
+        top_s[-1] - top_s, dist_end, 0, ny - 1
+    )
+    k1 = int(round(dist_bottom / dw))
+    k2 = (nz - 1) - int(round(dist_surface / dw))
+    if j1 > j2:
+        raise ValueError(
+            f"friction.slip_region resolves to an empty strike range: "
+            f"j1={j1}, j2={j2}"
+        )
+    if k1 < 0 or k2 >= nz or k1 > k2:
+        raise ValueError(
+            f"friction.slip_region resolves to an invalid depth range: "
+            f"k1={k1}, k2={k2} (nk={nz})"
+        )
+
+    nu_center = nu["center"]
+    dist_center = float(nu_center["along_strike_distance_m"])
+    depth_center = float(nu_center["depth_m"])
+    if dist_center < 0.0 or dist_center > trace_length + 1.0e-6:
+        raise ValueError(
+            f"nucleation.center.along_strike_distance_m={dist_center} is "
+            f"outside the trace range [0, {trace_length:.3f}] m"
+        )
+    if depth_center < 0.0 or depth_center > (nz - 1) * dw + 1.0e-6:
+        raise ValueError(
+            f"nucleation.center.depth_m={depth_center} is outside "
+            f"[0, {(nz - 1) * dw:.3f}] m"
+        )
+    cj, cj_dist = _nearest_distance_index(
+        along_arc, dist_center, origin_j, trace_end_j
+    )
+    ck = (nz - 1) - int(round(depth_center / dw))
+    if cj < j1 or cj > j2 or ck < k1 or ck > k2:
+        raise ValueError(
+            f"nucleation center (j={cj}, k={ck}) must be inside the "
+            f"slip region [j={j1}..{j2}, k={k1}..{k2}]"
+        )
+
+    st = dict(st)
+    st["strike_deg"] = strike_estimate
     fields = compute_stress_and_friction(
         z_phys,
         metric["vec_n"],
@@ -315,9 +408,6 @@ def build_tangshan_inputs(cfg: dict):
 
     # Actual 3D spacing ranges after resampling (for logging/diagnostics).
     sx_seg = np.hypot(np.diff(sx), np.diff(sy))
-    gx = x_phys.numpy().astype(np.float64)
-    gy = y_phys.numpy().astype(np.float64)
-    gz = z_phys.numpy().astype(np.float64)
     seg_j = np.sqrt(
         np.diff(gx, axis=1) ** 2 + np.diff(gy, axis=1) ** 2
         + np.diff(gz, axis=1) ** 2
@@ -332,16 +422,51 @@ def build_tangshan_inputs(cfg: dict):
         float(seg_j.min()), float(seg_j.max())
     ]
 
-    base_s = int(cfg.get("station_index_base", 1))
     stations = []
-    for item in cfg.get("fault_stations", []):
+    for item in cfg.get("stations", {}).get("fault", []):
+        dist_st = float(item["along_strike_distance_m"])
+        depth_st = float(item["depth_m"])
+        if dist_st < 0.0 or dist_st > trace_length + 1.0e-6:
+            raise ValueError(
+                f"fault station {item.get('name')!r}: "
+                f"along_strike_distance_m={dist_st} is outside the trace "
+                f"range [0, {trace_length:.3f}] m"
+            )
+        if depth_st < 0.0 or depth_st > (nz - 1) * dw + 1.0e-6:
+            raise ValueError(
+                f"fault station {item.get('name')!r}: depth_m={depth_st} "
+                f"is outside [0, {(nz - 1) * dw:.3f}] m"
+            )
+        yj, _ = _nearest_distance_index(
+            along_arc, dist_st, origin_j, trace_end_j
+        )
+        zk = (nz - 1) - int(round(depth_st / dw))
         stations.append({
             "name": str(item["name"]),
             "fault": int(item.get("fault", 0)),
-            "y": float(_plane_to_global(item["y"], base_s, 0)),
-            "z": float(_plane_to_global(item["z"], base_s, 0)),
+            "y": float(yj),
+            "z": float(zk),
         })
     station_doc = {"coordinate_type": "index", "stations": stations}
+
+    x_left = float(gc["x_left_distance_m"])
+    x_right = float(gc["x_right_distance_m"])
+    if x_left <= 0.0 or x_right < 0.0:
+        raise ValueError(
+            "grid.x_left_distance_m must be > 0 and "
+            "grid.x_right_distance_m >= 0"
+        )
+    x_index = int(round(x_left / dl))
+    x_right_cells = int(round(x_right / dl))
+    if x_index < 1:
+        raise ValueError(
+            f"grid.x_left_distance_m={x_left} leaves no grid point on the "
+            "left side of the fault"
+        )
+    nx = x_index + x_right_cells + 1
+    grid_shape = [int(nx), int(ny), int(nz)]
+    if x_index >= nx:
+        raise ValueError("derived fault.x_index is outside grid.shape[0]")
     radius = float(nu["radius"])
     transition = float(
         nu.get("transition_distance",
@@ -376,8 +501,65 @@ def build_tangshan_inputs(cfg: dict):
         "strike_spacing_range_m": actual_strike_range,
         "dip_spacing_range_m": actual_dip_range,
         "grid_strike_spacing_range_m": actual_grid_strike_range,
+        "grid_shape": grid_shape,
+        "x_index": x_index,
+        "fault_interval": float(dl),
+        "fault_grid": [j1, j2, k1, k2],
+        "physical_resolution": {
+            "j1_distance_m": j1_dist,
+            "j2_distance_m": j2_dist,
+            "center_distance_m": cj_dist,
+        },
     }
     return x_phys, y_phys, z_phys, fields, station_doc, meta, metric
+
+
+def _effective_path_string(configured: str, actual: Path) -> str:
+    if configured:
+        configured_path = _resolve_path(str(configured))
+        if _config_path_string(configured_path) == _config_path_string(actual):
+            return str(configured)
+    return _config_path_string(actual)
+
+
+def write_derived_config(config_path: Path, raw: dict, meta: dict,
+                         out: Path, station_path: Path) -> None:
+    """Write generator-derived solver fields back to the case JSON."""
+    cfg = preprocess_section(raw)
+    out_cfg = cfg.get("output", {})
+    grid = raw.setdefault("grid", {})
+    grid["shape"] = list(meta["grid_shape"])
+    grid["fault_interval"] = float(meta["fault_interval"])
+    origin = grid.setdefault("origin", {})
+    origin["utm_x"] = float(meta["ref_utmx0"])
+    origin["utm_y"] = float(meta["ref_utmy0"])
+    origin["azimuth"] = float(meta["strike_deg"])
+
+    fault = raw.setdefault("fault", {})
+    fault["x_index"] = [int(meta["x_index"])]
+    fault["grid"] = [[int(v) for v in meta["fault_grid"]]]
+    fault_dir = _effective_path_string(
+        out_cfg.get("fault_directory", ""), out
+    )
+    fault["geometry_directory"] = fault_dir
+    fault["initial_stress_directory"] = fault_dir
+    fault["station_file"] = _effective_path_string(
+        out_cfg.get("fault_station_file", ""), station_path
+    )
+
+    station_file = out_cfg.get(
+        "surface_station_file", raw.get("stations", {}).get("file", "")
+    )
+    if station_file:
+        raw.setdefault("stations", {})["file"] = str(station_file)
+
+    if "preprocess" in raw:
+        stress = raw["preprocess"].setdefault("initial_stress", {})
+        stress["strike_deg"] = float(meta["strike_deg"])
+
+    with open(config_path, "w", encoding="utf-8") as fh:
+        json.dump(raw, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -386,8 +568,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--config",
         default=str(_CONFIG_PATH),
         help=(
-            "Tangshan fault configuration JSON "
-            "(default: preprocess/prep_fault/tangshan_config.json)"
+            "Tangshan case configuration JSON "
+            "(default: preprocess/config_tangshan.json)"
         ),
     )
     parser.add_argument(
@@ -401,7 +583,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="override fault-station JSON path (default from config)",
     )
     args = parser.parse_args(argv)
-    cfg = load_config(Path(args.config))
+    config_path = Path(args.config)
+    raw = load_config(config_path)
+    cfg = preprocess_section(raw)
     out_cfg = cfg.get("output", {})
     out = (
         Path(args.output_dir)
@@ -415,7 +599,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     out.mkdir(parents=True, exist_ok=True)
     station_path.parent.mkdir(parents=True, exist_ok=True)
-    x, y, z, fields, stations, meta, metric = build_tangshan_inputs(cfg)
+    x, y, z, fields, stations, meta, metric = build_tangshan_inputs(raw)
     ratio_stats = fields.pop("_stress_ratio_stats", None)
     if ratio_stats is not None:
         meta["stress_ratio"] = ratio_stats
@@ -449,6 +633,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with open(station_path, "w", encoding="utf-8") as fh:
         json.dump(stations, fh, indent=2)
         fh.write("\n")
+    write_derived_config(config_path, raw, meta, out, station_path)
     hw_side = meta["hanging_wall_side"]
     print(
         f"fault coordinate convention: trace_order={meta['trace_order']} "
@@ -480,6 +665,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"dip_direction_sign={meta['dip_direction_sign']}, "
         f"fault_stations={station_path}"
     )
+    print(
+        f"wrote derived solver fields to {config_path}: "
+        f"grid.shape={meta['grid_shape']}, "
+        f"fault.x_index=[{meta['x_index']}], "
+        f"fault.grid={[meta['fault_grid']]}, "
+        f"fault_interval={meta['fault_interval']}"
+    )
     return 0
 
 
@@ -492,9 +684,9 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------------
 
 def dyn_par_set(config_path: Optional[Path] = None) -> dict:
-    """Return the Tangshan parameter set (port of ``dyn_par_set.m``)."""
+    """Return the Tangshan preprocessing parameters (``dyn_par_set.m``)."""
     path = Path(config_path) if config_path is not None else _CONFIG_PATH
-    return load_config(path)
+    return preprocess_section(load_config(path))
 
 
 def coordtrans_ll2xy(lat, lon, ref_lat, ref_lon,

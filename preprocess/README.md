@@ -7,48 +7,88 @@ regenerated before a run.
 
 ## Tangshan fault example
 
-`preprocess/config_tangshan.json` is the non-planar Tangshan fault case:
+`preprocess/config_tangshan.json` is the single configuration file for the
+non-planar Tangshan fault case.  It contains both the solver sections
+(`grid`, `metric`, `time`, `boundaries`, `medium`, `snapshots`, `fault`,
+`output`, `parallel`, ...) and a `preprocess` section with the Tangshan
+preparation inputs:
 
-- surface trace `prep_fault/data/tangshan_strike_reverse.txt` (ordered
-  southwest to northeast, so the strike is 40.7 deg) and dip profile
+- `surface`: trace `prep_fault/data/tangshan_strike_reverse.txt` (ordered
+  southwest to northeast, strike 40.7 deg) and dip profile
   `prep_fault/data/tangshan_dip.txt` (70 deg, 20 km; a four-segment option is
-  also provided), projected with Bessel-1841 UTM, resampled uniformly by arc
-  length (endpoints fixed to the trace endpoints), and rotated to the local
-  strike frame.  Convention: trace point order is the strike direction
-  (first point to last point), dip direction is strike + 90 deg (dip to the
-  right looking along strike; for the Tangshan case 130.7 deg toward the
-  southeast), and the dip side is the hanging wall; `grid.dip_direction_sign`
-  (+1 default, -1 optional) can flip the dip side.  The generator prints
-  strike, dip azimuth, hanging-wall side and the local coordinate origin, and
-  stores `trace_order = "along_strike"`, `strike_deg`, `dip_azimuth_deg` and
-  `hanging_wall_side` in `fault_coord_1.nc`; surface stations are located on
-  the trace at configured along-strike positions with signed normal offsets
-  (1.2 km left, 2.1 km right) and the generator prints their distance and
-  side;
-- generated fault plane `310 x 1007` points (resampled uniformly along strike by arc length, actual spacing about 90.10 m; dip spacing 90 m vertical / 95.78 m down-dip), 100-point padding along strike and dip; active box `j = 101..907, k = 101..310` (1-based);
-- wavefield grid `200 x 1007 x 310`, fault at `x_index = 99`, 20-layer CFSPML
-  boundaries and a free top, homogeneous half-space `rho = 2670`,
-  `vp = 6000`, `vs = 3464`, `dt = 0.006 s`, 4000 steps, method 2;
-- initial stress `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`, vertical
-  axis order `diag(SH, Sh, Sv)` (`stress_axis_order = "physical"`), `SH`
-  azimuth 87 deg, local strike 40.7 deg (dip azimuth 130.7 deg, hanging wall
-  on the southeast/`+x` side), shallow scaling floor `0.05`,
-  `mu_s = 0.76` (max `Ts/(mu_s|Tn|) = 0.937`), `mu_d = 0.275`, `Dc = 0.4 m`,
-  locked `mu_s = 1000`; circular nucleation radius 1.5 km with 15-layer
-  cosine transition.
+  also provided), Bessel-1841 UTM, strike fit tolerance and ellipsoid.
+  Convention: trace point order is the strike direction (first point to last
+  point), dip direction is strike + 90 deg (dipping to the right looking
+  along strike; 130.7 deg southeast for Tangshan), and the dip side is the
+  hanging wall; `preprocess.grid.dip_direction_sign` (+1 default, -1
+  optional) can flip the dip side.
+- `grid`: strike/dip spacing 90 m, 100-point padding along strike at both
+  ends and 100 points in depth, interpolation method, and physical x
+  extents relative to the fault plane (`x_left_distance_m = 8910`,
+  `x_right_distance_m = 9000`).
+- `friction`: slip-region bounds given as physical distances from the padded
+  strike ends, from the bottom, and from the surface (9000 m from each padded
+  strike end, 9000 m from the bottom, 0 m from the surface), plus `mu_s =
+  0.76`, `mu_d = 0.275`, `Dc = 0.4 m`, locked `mu_s = 1000`.
+- `initial_stress`: `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`,
+  `stress_axis_order = "physical"` (`diag(SH, Sh, Sv)`), `SH` azimuth 87 deg,
+  shallow scaling floor 0.05.  The local strike used for the stress rotation
+  is taken from `surface.strike_estimate_deg` and written back to
+  `initial_stress.strike_deg` by the generator.
+- `nucleation`: circular patch radius 1.5 km at 54600 m along strike from the
+  first trace point and 9000 m depth, with 15-layer cosine transition.
+- `stations`: surface stations located on the trace at an along-strike
+  position with signed normal offsets (1.2 km left, 2.1 km right), and fault
+  stations located at 63600, 45600, 27600 and 9550 m along strike and
+  9900 m depth.
+- `output`: fault-geometry directory and generated station-file paths.
 
-Generate the Tangshan inputs and run:
+The medium parameters `rho = 2670`, `vp = 6000`, `vs = 3464` appear only once
+in the top-level `medium` section and are shared by the fault preparation,
+source preparation, and wavefield solver.
+
+Workflow: edit only `preprocess/config_tangshan.json`, run the two
+preparation scripts, then run the solver:
 
 ```bash
-python3 preprocess/prep_station/gen_station_tangshan.py
-python3 preprocess/prep_fault/gen_fault_tangshan.py
+python3 preprocess/prep_station/gen_station_tangshan.py \
+  --config preprocess/config_tangshan.json
+python3 preprocess/prep_fault/gen_fault_tangshan.py \
+  --config preprocess/config_tangshan.json
 python3 -m cgfd3d preprocess/config_tangshan.json
 ```
 
-`gen_fault_tangshan.py` reads `preprocess/prep_fault/tangshan_config.json`
-and writes `preprocess/fault_plane_tangshan/fault_coord_1.nc` (including
-`x/y/z`, `vec_n/vec_m/vec_l`, and the fault-plane area factor `jac`),
-`init_stress_1.nc`, and `preprocess/fault_station_tangshan.json`.
+`gen_station_tangshan.py` writes the surface-station JSON (default
+`preprocess/station_tangshan.json`, from `preprocess.output`) and prints each
+station's distance to the trace and its side.  `gen_fault_tangshan.py`
+resamples the fault trace uniformly by arc length (forcing both endpoints to
+the input trace endpoints), builds the piecewise-dipping surface, writes
+`preprocess/fault_plane_tangshan/fault_coord_1.nc` (including `x/y/z`,
+`vec_n/vec_m/vec_l`, and the fault-plane area factor `jac`),
+`init_stress_1.nc`, and `preprocess/fault_station_tangshan.json`, and writes
+the derived solver fields back into `preprocess/config_tangshan.json`:
+
+- `grid.shape = [200, 1007, 310]`, `grid.fault_interval = 90.0`, and
+  `grid.origin = {utm_x, utm_y, azimuth}` from the trace origin and strike;
+- `fault.x_index = [99]` from the physical x extents;
+- `fault.grid = [[100, 906, 100, 309]]` (0-based global box; 1-based active
+  box `j = 101..907, k = 101..310`);
+- `fault.geometry_directory`, `fault.initial_stress_directory`,
+  `fault.station_file` and `stations.file` from `preprocess.output`.
+
+Along-strike distances in the physical inputs are measured on the top trace
+from the first trace point; depths are vertical distances below the free
+surface; slip-region bottom/surface distances use the vertical dip spacing.
+The generator resolves them to the nearest fault-geometry grid node and
+prints the resolved global slip region and nucleation center (currently
+`[706, 209]`).  Surface stations are located on the original trace with
+physical offsets; fault stations are resolved to 0-based global fault indices
+in the generated solver station file.  The generator also prints strike, dip
+azimuth, hanging-wall side and the local coordinate origin, and stores
+`trace_order = "along_strike"`, `strike_deg`, `dip_azimuth_deg` and
+`hanging_wall_side` in `fault_coord_1.nc`; the shallow-scaling floor is
+`max(depth_scale_min_fraction, dz/depth_scale_limit)`.  The current stress
+check gives max `Ts/(mu_s|Tn|) = 0.937` outside the nucleation transition.
 
 ## Saving rupture sources as NetCDF
 
@@ -148,8 +188,10 @@ python3 post/plot_rupture.py preprocess/config.json
   initial stress/friction, and fault-station generator.
 - `prep_fault/gen_fault_tangshan.py`: Tangshan non-planar fault generator
   reading a surface trace and dip profile.
-- `prep_fault/config.json`, `prep_fault/tangshan_config.json`: fault
-  geometry, friction, initial-stress, nucleation, and station parameters.
+- `prep_fault/config.json`: TPV fault geometry, friction, initial-stress,
+  nucleation, and station parameters.
+- `config_tangshan.json`: single Tangshan case configuration (solver
+  sections plus the `preprocess` section used by the Tangshan generators).
 - `prep_source/gen_source_nc_from_fault.py`: converts dynamic fault output
   into a discrete NetCDF source for `cgfd3d-cuda`.
 - `prep_station/gen_station.py`, `gen_station_tangshan.py`: generate surface

@@ -1,8 +1,9 @@
 """Generate the surface-station JSON for the Tangshan fault example.
 
-Station target positions are defined in ``tangshan_config.json`` by an
-along-strike position (local strike coordinate in m) and a signed normal
-offset from the surface trace at that position.  Positive offsets lie on the
+Station target positions are defined in the ``preprocess`` section of
+``preprocess/config_tangshan.json`` by an along-strike position (local
+strike coordinate in m) and a signed normal offset from the surface trace
+at that position.  Positive offsets lie on the
 left side of the trace (looking along increasing strike); negative offsets lie
 on the right side.  The script prints each station's distance to the fault
 trace and its side.
@@ -28,10 +29,11 @@ from preprocess.prep_fault.gen_fault_tangshan import (
     _read_strike_trace,
     _resolve_path,
     load_config,
+    preprocess_section,
 )
 
 _CONFIG_PATH = (
-    Path(__file__).resolve().parents[1] / "prep_fault" / "tangshan_config.json"
+    Path(__file__).resolve().parents[2] / "preprocess" / "config_tangshan.json"
 )
 
 _DEFAULT_TARGETS = (
@@ -98,10 +100,12 @@ def _locate_on_trace(lx: np.ndarray, ly: np.ndarray, target_y: float,
     return px, py
 
 
-def build_stations(fault_config: Optional[Path] = None, verbose: bool = True):
-    cfg_path = Path(fault_config) if fault_config is not None else _CONFIG_PATH
-    cfg = load_config(cfg_path)
-    targets = cfg.get("surface_stations", list(_DEFAULT_TARGETS))
+def build_stations(config: Optional[Path] = None, verbose: bool = True):
+    cfg_path = Path(config) if config is not None else _CONFIG_PATH
+    cfg = preprocess_section(load_config(cfg_path))
+    targets = cfg.get("stations", {}).get(
+        "surface", cfg.get("surface_stations", list(_DEFAULT_TARGETS))
+    )
     lx, ly, lons, lats, utmx, utmy, zone, ellipsoid = \
         _trace_local_coords(cfg)
     stations = []
@@ -125,21 +129,33 @@ def build_stations(fault_config: Optional[Path] = None, verbose: bool = True):
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--output",
-        default=str(Path(__file__).resolve().parents[1] / "station_tangshan.json"),
-        help="output station JSON path",
+        "--config",
+        default=str(_CONFIG_PATH),
+        help="Tangshan case configuration JSON",
     )
     parser.add_argument(
-        "--fault-config",
-        default=str(_CONFIG_PATH),
-        help="Tangshan fault configuration JSON",
+        "--output",
+        default="",
+        help="override output station JSON path (default from config)",
     )
     args = parser.parse_args(argv)
-    data = build_stations(Path(args.fault_config))
-    with open(args.output, "w", encoding="utf-8") as fh:
+    cfg_path = Path(args.config)
+    raw = load_config(cfg_path)
+    cfg = preprocess_section(raw)
+    if args.output:
+        output_path = Path(args.output)
+    else:
+        output_path = _resolve_path(
+            cfg.get("output", {}).get(
+                "surface_station_file", "preprocess/station_tangshan.json"
+            )
+        )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    data = build_stations(cfg_path)
+    with open(output_path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
         fh.write("\n")
-    print(f"wrote {args.output}")
+    print(f"wrote {output_path}")
     return 0
 
 

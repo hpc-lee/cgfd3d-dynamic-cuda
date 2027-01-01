@@ -63,6 +63,7 @@ TOP_LEVEL_KEYS = (
     "output",
     "parallel",
     "fault",
+    "preprocess",
 )
 GRID_KEYS = ("shape", "type", "origin", "spacing", "directory", "fault_interval")
 METRIC_KEYS = ("type", "directory")

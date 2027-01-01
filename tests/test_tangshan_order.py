@@ -15,7 +15,7 @@ from preprocess.prep_fault.gen_fault_tangshan import (
 )
 
 _ROOT = Path(__file__).resolve().parents[1]
-_CONFIG = _ROOT / "preprocess" / "prep_fault" / "tangshan_config.json"
+_CONFIG = _ROOT / "preprocess" / "config_tangshan.json"
 _TRACE = (
     _ROOT / "preprocess" / "prep_fault" / "data"
     / "tangshan_strike_reverse.txt"
@@ -23,6 +23,20 @@ _TRACE = (
 
 
 class TangshanOrderTests(unittest.TestCase):
+    def test_merged_config_physical_inputs_resolve(self):
+        raw = load_config(_CONFIG)
+        _, _, _, _, stations, meta, _ = build_tangshan_inputs(raw)
+        self.assertEqual(meta["grid_shape"], [200, 1007, 310])
+        self.assertEqual(meta["x_index"], 99)
+        self.assertEqual(meta["fault_grid"], [100, 906, 100, 309])
+        self.assertEqual(meta["slip_region_global"], [100, 906, 100, 309])
+        self.assertEqual(meta["nucleation_center_global"], [706, 209])
+        self.assertEqual(
+            [(st["y"], st["z"]) for st in stations["stations"]],
+            [(806.0, 199.0), (606.0, 199.0),
+             (406.0, 199.0), (206.0, 199.0)],
+        )
+
     def test_forward_reverse_geometry_mirror(self):
         raw = load_config(_CONFIG)
         lines = [ln for ln in _TRACE.read_text().splitlines() if ln.strip()]
@@ -35,15 +49,16 @@ class TangshanOrderTests(unittest.TestCase):
             cfg_fwd = copy.deepcopy(raw)
             cfg_rev = copy.deepcopy(raw)
             for cfg, path in ((cfg_fwd, fwd_file), (cfg_rev, rev_file)):
-                cfg["surface"]["strike_file"] = str(path)
-                cfg["friction"]["mu_s"] = 0.76
-                cfg["friction"]["mu_d"] = 0.275
-                cfg["nucleation"]["center"]["j"] = 301
-                cfg["nucleation"]["center"]["k"] = 210
-            cfg_fwd["surface"]["strike_estimate_deg"] = 40.7
-            cfg_fwd["initial_stress"]["strike_deg"] = 40.7
-            cfg_rev["surface"]["strike_estimate_deg"] = 220.7
-            cfg_rev["initial_stress"]["strike_deg"] = 220.7
+                pre = cfg["preprocess"]
+                pre["surface"]["strike_file"] = str(path)
+                pre["friction"]["mu_s"] = 0.76
+                pre["friction"]["mu_d"] = 0.275
+                pre["nucleation"]["center"] = {
+                    "along_strike_distance_m": 20000.0,
+                    "depth_m": 9000.0,
+                }
+            cfg_fwd["preprocess"]["surface"]["strike_estimate_deg"] = 40.7
+            cfg_rev["preprocess"]["surface"]["strike_estimate_deg"] = 220.7
             xf, yf, zf, _, _, mf, _ = build_tangshan_inputs(cfg_fwd)
             xr, yr, zr, _, _, mr, _ = build_tangshan_inputs(cfg_rev)
 

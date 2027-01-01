@@ -1,9 +1,17 @@
 {
   "grid": {
-    "shape": [200, 1007, 310],
+    "shape": [
+      200,
+      1007,
+      310
+    ],
     "type": "fault_plane",
     "fault_interval": 90.0,
-    "origin": {"utm_x": 577767.0140550013, "utm_y": 4358566.249992314, "azimuth": 40.7}
+    "origin": {
+      "utm_x": 577767.0140550013,
+      "utm_y": 4358566.249992314,
+      "azimuth": 40.7
+    }
   },
   "metric": {
     "type": "calculate"
@@ -68,9 +76,21 @@
   "snapshots": [
     {
       "name": "volume_vel",
-      "start": [0, 0, 309],
-      "count": [200, 1007, 1],
-      "increment": [1, 1, 1],
+      "start": [
+        0,
+        0,
+        309
+      ],
+      "count": [
+        200,
+        1007,
+        1
+      ],
+      "increment": [
+        1,
+        1,
+        1
+      ],
       "time_start": 99,
       "time_increment": 100,
       "save_velocity": true,
@@ -79,8 +99,17 @@
     }
   ],
   "fault": {
-    "x_index": [99],
-    "grid": [[100, 906, 100, 309]],
+    "x_index": [
+      99
+    ],
+    "grid": [
+      [
+        100,
+        906,
+        100,
+        309
+      ]
+    ],
     "geometry_directory": "preprocess/fault_plane_tangshan",
     "initial_stress_directory": "preprocess/fault_plane_tangshan",
     "method": 2,
@@ -96,6 +125,108 @@
     "event": "tangshan"
   },
   "parallel": {
-    "process_grid": [1, 1, 1]
+    "process_grid": [
+      1,
+      1,
+      1
+    ]
+  },
+  "preprocess": {
+    "surface": {
+      "strike_file": "preprocess/prep_fault/data/tangshan_strike_reverse.txt",
+      "dip_file": "preprocess/prep_fault/data/tangshan_dip.txt",
+      "strike_estimate_deg": 40.7,
+      "strike_fit_tolerance_deg": 40.0,
+      "utm_ellipsoid": "bessel1841"
+    },
+    "grid": {
+      "strike_spacing": 90.0,
+      "dip_spacing": 90.0,
+      "pad_strike_start": 100,
+      "pad_strike_end": 100,
+      "pad_dip": 100,
+      "strike_interpolation": "spline",
+      "dip_direction_sign": 1,
+      "x_left_distance_m": 8910.0,
+      "x_right_distance_m": 9000.0
+    },
+    "friction": {
+      "slip_region": {
+        "distance_from_pad_start_m": 9000.0,
+        "distance_from_pad_end_m": 9000.0,
+        "distance_from_bottom_m": 9000.0,
+        "distance_from_surface_m": 0.0
+      },
+      "mu_s": 0.76,
+      "mu_d": 0.275,
+      "dc": 0.4,
+      "locked_mu_s": 1000.0,
+      "c0": 0.0
+    },
+    "initial_stress": {
+      "Sv": 120000000.0,
+      "SH_over_Sv": 1.88,
+      "Sh_over_Sv": 0.38,
+      "SH_azimuth_deg": 87.0,
+      "strike_deg": 40.7,
+      "stress_axis_order": "physical",
+      "depth_scale_limit": 5000.0,
+      "depth_scale_min_fraction": 0.05
+    },
+    "nucleation": {
+      "shape": "circle",
+      "radius": 1500.0,
+      "transition_layers": 15,
+      "center": {
+        "along_strike_distance_m": 54600.0,
+        "depth_m": 9000.0
+      },
+      "overstress_factor": 1.001
+    },
+    "stations": {
+      "surface": [
+        {
+          "name": "recv0_x_y_z",
+          "along_strike_y_m": 19400.6,
+          "offset_m": 1200.0
+        },
+        {
+          "name": "recv1_x_y_z",
+          "along_strike_y_m": 19400.6,
+          "offset_m": -2100.0
+        }
+      ],
+      "fault": [
+        {
+          "name": "recv1_y_z",
+          "fault": 0,
+          "along_strike_distance_m": 63600.0,
+          "depth_m": 9900.0
+        },
+        {
+          "name": "recv2_y_z",
+          "fault": 0,
+          "along_strike_distance_m": 45600.0,
+          "depth_m": 9900.0
+        },
+        {
+          "name": "recv3_y_z",
+          "fault": 0,
+          "along_strike_distance_m": 27600.0,
+          "depth_m": 9900.0
+        },
+        {
+          "name": "recv4_y_z",
+          "fault": 0,
+          "along_strike_distance_m": 9550.0,
+          "depth_m": 9900.0
+        }
+      ]
+    },
+    "output": {
+      "fault_directory": "preprocess/fault_plane_tangshan",
+      "fault_station_file": "preprocess/fault_station_tangshan.json",
+      "surface_station_file": "preprocess/station_tangshan.json"
+    }
   }
 }

@@ -1555,7 +1555,7 @@ def convsrc_latlon2cart(src_in: str, src_out: str,
     wavefield grid frame with :func:`cgfd3d.coords.local2grid`.
     """
     if fault_config is None:
-        fault_config = "preprocess/prep_fault/tangshan_config.json"
+        fault_config = "preprocess/config_tangshan.json"
     import json
     import sys
     from pathlib import Path
@@ -1569,6 +1569,8 @@ def convsrc_latlon2cart(src_in: str, src_out: str,
     )
     cfg = json.load(open(fault_config, "r", encoding="utf-8")) \
         if fault_config else {}
+    if isinstance(cfg, dict) and isinstance(cfg.get("preprocess"), dict):
+        cfg = cfg["preprocess"]
     strike_file = cfg.get("surface", {}).get(
         "strike_file",
         "preprocess/prep_fault/data/tangshan_strike_reverse.txt",
@@ -1583,7 +1585,7 @@ def convsrc_latlon2cart(src_in: str, src_out: str,
         "utm_ellipsoid", "bessel1841"
     ))
     strike_estimate = float(cfg.get("surface", {}).get(
-        "strike_estimate_deg", 220.0
+        "strike_estimate_deg", 40.7
     ))
     utmx0, utmy0 = ll2utm(
         np.asarray([ref_lat0]), np.asarray([ref_lon0]), zone, ellipsoid

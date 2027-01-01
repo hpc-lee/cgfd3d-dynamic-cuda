@@ -86,26 +86,58 @@ fault-station JSON:
 python3 preprocess/prep_fault/gen_fault_plane.py
 \end{lstlisting}
 
-The non-planar Tangshan example uses
-\texttt{preprocess/prep\_fault/gen\_fault\_tangshan.py}.  It resamples the
-surface trace uniformly by arc length (forcing both endpoints to the input
-trace endpoints for linear and spline interpolation), computes nucleation
-distances from the true fault-plane coordinates, and prints the actual strike
-and dip spacing ranges.  Trace point order defines the strike direction:
-first point $\rightarrow$ last point is strike $S$, dip direction is
-$S+90^\circ$ (dipping to the right when looking along strike), and the dip
-side is the hanging wall.  \texttt{grid.dip\_direction\_sign} (+1 default,
-$-1$ optional) can flip the dip side.  The generator prints strike, dip
-azimuth, hanging-wall side and local coordinate origin, and records
-\texttt{trace\_order = "along\_strike"}, \texttt{strike\_deg},
-\texttt{dip\_azimuth\_deg} and \texttt{hanging\_wall\_side} in
-\texttt{fault\_coord\_<id>.nc}.  For the Tangshan trace (ordered
-southwest to northeast) the strike is $40.7^\circ$, dip azimuth
-$130.7^\circ$ (southeast) and the hanging wall is the southeast side
-(\texttt{+x} for \texttt{dip\_direction\_sign = +1}).  Surface stations
-are located relative to the trace at configured along-strike positions with
-signed normal offsets and their distance/side are printed.  The
-shallow-scaling floor is
+The non-planar Tangshan example uses the single configuration file
+\texttt{preprocess/config\_tangshan.json}, which contains both the solver
+sections and a \texttt{preprocess} section with the preparation inputs
+(\texttt{surface}, \texttt{grid}, \texttt{friction},
+\texttt{initial\_stress}, \texttt{nucleation}, \texttt{stations}, and
+\texttt{output}).  The solver ignores the \texttt{preprocess} section; the
+medium parameters \texttt{rho}, \texttt{vp}, and \texttt{vs} appear only
+once in the top-level \texttt{medium} section and are shared by fault
+preparation and the wavefield solver.  Physical preparation inputs define
+the nucleation center by its along-strike distance from the first trace
+point and depth below the surface, the slip region by distances from the
+padded strike ends, bottom, and surface, and fault stations by along-strike
+distance and depth; no fault-plane indices are entered by hand.
+
+The workflow is: edit \texttt{preprocess/config\_tangshan.json}, run
+\texttt{prep\_station/gen\_station\_tangshan.py --config
+preprocess/config\_tangshan.json} and
+\texttt{prep\_fault/gen\_fault\_tangshan.py --config
+preprocess/config\_tangshan.json}, then run the solver:
+
+\begin{lstlisting}
+python3 preprocess/prep_station/gen_station_tangshan.py --config preprocess/config_tangshan.json
+python3 preprocess/prep_fault/gen_fault_tangshan.py --config preprocess/config_tangshan.json
+python3 -m cgfd3d preprocess/config_tangshan.json
+\end{lstlisting}
+
+\texttt{gen\_fault\_tangshan.py} resamples the surface trace uniformly by
+arc length (forcing both endpoints to the input trace endpoints for linear
+and spline interpolation), computes nucleation distances from the true
+fault-plane coordinates, and prints the actual strike and dip spacing ranges
+and resolved indices.  From the pad counts, spacings, trace length, and
+physical x extents it computes and writes back \texttt{grid.shape},
+\texttt{grid.fault\_interval}, \texttt{grid.origin},
+\texttt{fault.x\_index}, \texttt{fault.grid},
+\texttt{fault.geometry\_directory},
+\texttt{fault.initial\_stress\_directory}, \texttt{fault.station\_file},
+and \texttt{stations.file}, preserving the remaining user fields.  Trace
+point order defines the strike direction: first point $\rightarrow$ last
+point is strike $S$, dip direction is $S+90^\circ$ (dipping to the right
+when looking along strike), and the dip side is the hanging wall.
+\texttt{grid.dip\_direction\_sign} (+1 default, $-1$ optional) can flip the
+dip side.  The generator prints strike, dip azimuth, hanging-wall side and
+local coordinate origin, and records \texttt{trace\_order =
+"along\_strike"}, \texttt{strike\_deg}, \texttt{dip\_azimuth\_deg} and
+\texttt{hanging\_wall\_side} in \texttt{fault\_coord\_<id>.nc}.  For the
+Tangshan trace (ordered southwest to northeast) the strike is $40.7^\circ$,
+dip azimuth $130.7^\circ$ (southeast) and the hanging wall is the southeast
+side (\texttt{+x} for \texttt{dip\_direction\_sign = +1}).  Along-strike
+distances are measured on the top trace from the first trace point; depths
+are vertical distances below the free surface.  Surface stations are located
+relative to the trace at configured along-strike positions with signed normal
+offsets and their distance/side are printed.  The shallow-scaling floor is
 $\max(\texttt{depth\_scale\_min\_fraction},dz/\texttt{depth\_scale\_limit})$,
 with the configured minimum defaulting to 0.05.
 
