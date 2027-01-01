@@ -4,6 +4,13 @@ Reads a surface fault trace in latitude/longitude and a piecewise dip profile,
 builds the UTM-projected, rotated fault surface, computes metric base vectors
 and the initial-stress/friction fields, and writes ``fault_coord_1.nc``,
 ``init_stress_1.nc``, and the fault-station JSON file.
+
+Convention: the input trace point order is the strike direction (first point
+to last point = strike S).  The dip direction is S + 90 deg (the fault dips
+to the right when looking along strike), and the dipping side is the hanging
+wall.  ``grid.dip_direction_sign`` (+1 default, -1 optional) flips the dip
+side; the generator prints strike, dip azimuth, hanging-wall side and local
+coordinate origin, and records them in the fault-coordinate attributes.
 """
 
 from __future__ import annotations
@@ -342,13 +349,16 @@ def build_tangshan_inputs(cfg: dict):
     )
     x_axis_azimuth = (strike_estimate + 90.0) % 360.0
     dip_azimuth = (strike_estimate + dip_direction_sign * 90.0) % 360.0
-    trace_order = "start_to_end"
+    trace_order = "along_strike"
+    hanging_wall_side = "+x" if dip_direction_sign > 0 else "-x"
     meta = {
         "shape": [int(x_phys.shape[0]), int(x_phys.shape[1])],
         "strike_fit_deg": strike_fit,
         "strike_estimate_deg": strike_estimate,
+        "strike_deg": strike_estimate,
         "x_axis_azimuth_deg": x_axis_azimuth,
         "dip_azimuth_deg": dip_azimuth,
+        "hanging_wall_side": hanging_wall_side,
         "trace_order": trace_order,
         "utm_zone": zone,
         "ellipsoid": ellipsoid,
@@ -362,7 +372,6 @@ def build_tangshan_inputs(cfg: dict):
         "ref_lon0": float(lons[0]),
         "ref_utmx0": float(ref_utmx0),
         "ref_utmy0": float(ref_utmy0),
-        "strike_estimate_deg": strike_estimate,
         "dip_direction_sign": dip_direction_sign,
         "strike_spacing_range_m": actual_strike_range,
         "dip_spacing_range_m": actual_dip_range,
@@ -424,8 +433,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "utm_zone": meta["utm_zone"],
             "utm_ellipsoid": meta["ellipsoid"],
             "strike_fit_deg": meta["strike_fit_deg"],
+            "strike_deg": meta["strike_deg"],
             "dip_azimuth_deg": meta["dip_azimuth_deg"],
             "x_axis_azimuth_deg": meta["x_axis_azimuth_deg"],
+            "hanging_wall_side": meta["hanging_wall_side"],
             "trace_order": meta["trace_order"],
             "fault_strike_spacing": float(cfg["grid"]["strike_spacing"]),
             "fault_dip_spacing": float(cfg["grid"]["dip_spacing"]),
@@ -438,12 +449,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with open(station_path, "w", encoding="utf-8") as fh:
         json.dump(stations, fh, indent=2)
         fh.write("\n")
-    hw_side = "+x" if meta["dip_direction_sign"] > 0 else "-x"
+    hw_side = meta["hanging_wall_side"]
     print(
-        f"written fault frame: 走向 S={meta['strike_estimate_deg']:.1f} deg, "
-        f"倾向 azimuth={meta['dip_azimuth_deg']:.1f} deg "
+        f"fault coordinate convention: trace_order={meta['trace_order']} "
+        f"(first point -> last point = strike)"
+    )
+    print(
+        f"  走向 S={meta['strike_deg']:.1f} deg, "
+        f"倾向方位={meta['dip_azimuth_deg']:.1f} deg "
         f"(S{'+' if meta['dip_direction_sign'] > 0 else '-'}90), "
-        f"上盘在 {hw_side} 侧, x_axis_azimuth={meta['x_axis_azimuth_deg']:.1f} deg"
+        f"上盘所在侧={hw_side} 侧"
+    )
+    print(
+        f"  local coordinate origin: lat0={meta['ref_lat0']:.6f} deg, "
+        f"lon0={meta['ref_lon0']:.6f} deg, "
+        f"UTM=({meta['ref_utmx0']:.3f}, {meta['ref_utmy0']:.3f}) m "
+        f"(zone {meta['utm_zone']}, {meta['ellipsoid']})"
     )
     print(
         f"wrote Tangshan fault inputs to {out}: "

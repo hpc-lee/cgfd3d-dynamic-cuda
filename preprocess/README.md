@@ -9,23 +9,31 @@ regenerated before a run.
 
 `preprocess/config_tangshan.json` is the non-planar Tangshan fault case:
 
-- surface trace `prep_fault/data/tangshan_strike_reverse.txt` and dip profile
+- surface trace `prep_fault/data/tangshan_strike_reverse.txt` (ordered
+  southwest to northeast, so the strike is 40.7 deg) and dip profile
   `prep_fault/data/tangshan_dip.txt` (70 deg, 20 km; a four-segment option is
   also provided), projected with Bessel-1841 UTM, resampled uniformly by arc
   length (endpoints fixed to the trace endpoints), and rotated to the local
-  strike frame; `grid.dip_direction_sign` (+1 default, preserving dip toward
-  strike+90 deg; -1 flips it) selects the dip direction; surface stations are
-  located on the trace at the configured along-strike positions with signed
-  normal offsets (1.2 km left, 2.1 km right) and the generator prints their
-  distance and side;
+  strike frame.  Convention: trace point order is the strike direction
+  (first point to last point), dip direction is strike + 90 deg (dip to the
+  right looking along strike; for the Tangshan case 130.7 deg toward the
+  southeast), and the dip side is the hanging wall; `grid.dip_direction_sign`
+  (+1 default, -1 optional) can flip the dip side.  The generator prints
+  strike, dip azimuth, hanging-wall side and the local coordinate origin, and
+  stores `trace_order = "along_strike"`, `strike_deg`, `dip_azimuth_deg` and
+  `hanging_wall_side` in `fault_coord_1.nc`; surface stations are located on
+  the trace at configured along-strike positions with signed normal offsets
+  (1.2 km left, 2.1 km right) and the generator prints their distance and
+  side;
 - generated fault plane `310 x 1007` points (resampled uniformly along strike by arc length, actual spacing about 90.10 m; dip spacing 90 m vertical / 95.78 m down-dip), 100-point padding along strike and dip; active box `j = 101..907, k = 101..310` (1-based);
 - wavefield grid `200 x 1007 x 310`, fault at `x_index = 99`, 20-layer CFSPML
   boundaries and a free top, homogeneous half-space `rho = 2670`,
   `vp = 6000`, `vs = 3464`, `dt = 0.006 s`, 4000 steps, method 2;
 - initial stress `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`, vertical
   axis order `diag(SH, Sh, Sv)` (`stress_axis_order = "physical"`), `SH`
-  azimuth 87 deg, local strike 220 deg, shallow scaling floor `0.05`,
-  `mu_s = 0.76` (max `Ts/(mu_s|Tn|) = 0.923`), `mu_d = 0.275`, `Dc = 0.4 m`,
+  azimuth 87 deg, local strike 40.7 deg (dip azimuth 130.7 deg, hanging wall
+  on the southeast/`+x` side), shallow scaling floor `0.05`,
+  `mu_s = 0.76` (max `Ts/(mu_s|Tn|) = 0.937`), `mu_d = 0.275`, `Dc = 0.4 m`,
   locked `mu_s = 1000`; circular nucleation radius 1.5 km with 15-layer
   cosine transition.
 
