@@ -176,38 +176,52 @@ def _cubic_spline_eval(x, y, xq):
 
 def _interp_strike(utmx: np.ndarray, utmy: np.ndarray, dl: float,
                    strike_estimate: float, method: str):
-    dx = dl * math.cos(math.radians(90.0 - strike_estimate))
-    dy = dl * math.sin(math.radians(90.0 - strike_estimate))
-    if method == "spline":
-        if abs(dx) > abs(dy):
-            npt = int(round((utmx[-1] - utmx[0]) / dx))
-            xq = np.arange(npt, dtype=np.float64) * dx + utmx[0]
-            yq = _cubic_spline_eval(utmx, utmy, xq)
-        else:
-            npt = int(round((utmy[-1] - utmy[0]) / dy))
-            yq = np.arange(npt, dtype=np.float64) * dy + utmy[0]
-            xq = _cubic_spline_eval(utmy, utmx, yq)
-        xq, yq = np.asarray(xq), np.asarray(yq)
-    elif method == "linear":
-        xs, ys = [], []
-        for i in range(len(utmx) - 1):
-            seg_len = math.hypot(
-                utmx[i + 1] - utmx[i], utmy[i + 1] - utmy[i]
-            )
-            seg_npt = int(round(seg_len / dl)) + 1
-            xs.append(np.linspace(utmx[i], utmx[i + 1], seg_npt)[:-1])
-            ys.append(np.linspace(utmy[i], utmy[i + 1], seg_npt)[:-1])
-        xq = np.concatenate(xs)
-        yq = np.concatenate(ys)
-        npt = len(xq)
+    """Resample the projected trace uniformly by arc length.
+
+    Endpoints are always forced to the first and last input trace points;
+    the returned segment lengths are within floating-point round-off of each
+    other (rather than the coordinate-grid spacing of the old script).
+    """
+    del strike_estimate  # kept in the signature for MATLAB parity
+    utmx = np.asarray(utmx, dtype=np.float64)
+    utmy = np.asarray(utmy, dtype=np.float64)
+    if utmx.size < 2:
+        raise ValueError("strike trace produces fewer than two points")
+    seg = np.hypot(np.diff(utmx), np.diff(utmy))
+    s_orig = np.concatenate(([0.0], np.cumsum(seg)))
+    length = float(s_orig[-1])
+    if length <= 0.0:
+        raise ValueError("strike trace has zero length")
+    npt = int(round(length / dl)) + 1
+    if npt < 2:
+        raise ValueError("strike trace produces fewer than two points")
+    if method == "linear":
+        target = np.linspace(0.0, length, npt)
+        xq = np.interp(target, s_orig, utmx)
+        yq = np.interp(target, s_orig, utmy)
+    elif method == "spline":
+        # Parametric not-a-knot spline in cumulative chord length, then
+        # resample that smooth curve uniformly by its true arc length.
+        ns = max(1001, 16 * npt)
+        sd = np.linspace(0.0, length, ns)
+        xd = _cubic_spline_eval(s_orig, utmx, sd)
+        yd = _cubic_spline_eval(s_orig, utmy, sd)
+        xd[0], yd[0] = utmx[0], utmy[0]
+        xd[-1], yd[-1] = utmx[-1], utmy[-1]
+        arc = np.concatenate((
+            [0.0], np.cumsum(np.hypot(np.diff(xd), np.diff(yd)))
+        ))
+        target = np.linspace(0.0, float(arc[-1]), npt)
+        xq = np.interp(target, arc, xd)
+        yq = np.interp(target, arc, yd)
     else:
         raise ValueError(
             f"unsupported strike interpolation {method!r}"
         )
-    if npt < 2:
-        raise ValueError("strike trace produces fewer than two points")
+    # Force exact trace endpoints for both branches.
+    xq[0], yq[0] = utmx[0], utmy[0]
+    xq[-1], yq[-1] = utmx[-1], utmy[-1]
     return xq, yq, npt
-
 
 def build_tangshan_inputs(cfg: dict):
     sf = cfg["surface"]
@@ -264,10 +278,22 @@ def build_tangshan_inputs(cfg: dict):
     npt_dip = int(math.ceil(dip_dep[-1] / dw)) + 1
     nz = npt_dip + pad_dip
 
+    dip_sign_raw = gc.get("dip_direction_sign", 1)
+    if isinstance(dip_sign_raw, bool) or int(dip_sign_raw) not in (-1, 1):
+        raise ValueError(
+            "grid.dip_direction_sign must be +1 or -1, got "
+            f"{dip_sign_raw!r}"
+        )
+    dip_direction_sign = int(dip_sign_raw)
+
     offx = np.zeros(nz, dtype=np.float64)
     offy = np.zeros(nz, dtype=np.float64)
-    dip_dir_x = math.sin(math.radians(strike_estimate + 90.0))
-    dip_dir_y = math.cos(math.radians(strike_estimate + 90.0))
+    dip_dir_x = dip_direction_sign * math.sin(
+        math.radians(strike_estimate + 90.0)
+    )
+    dip_dir_y = dip_direction_sign * math.cos(
+        math.radians(strike_estimate + 90.0)
+    )
     for k in range(1, nz):
         dep = k * dw
         idx = int(np.searchsorted(dip_dep, dep, side="left"))
@@ -323,7 +349,28 @@ def build_tangshan_inputs(cfg: dict):
         cj,
         ck,
         (j1, j2, k1, k2),
+        x_phys=x_phys,
+        y_phys=y_phys,
     )
+
+    # Actual 3D spacing ranges after resampling (for logging/diagnostics).
+    sx_seg = np.hypot(np.diff(sx), np.diff(sy))
+    gx = x_phys.numpy().astype(np.float64)
+    gy = y_phys.numpy().astype(np.float64)
+    gz = z_phys.numpy().astype(np.float64)
+    seg_j = np.sqrt(
+        np.diff(gx, axis=1) ** 2 + np.diff(gy, axis=1) ** 2
+        + np.diff(gz, axis=1) ** 2
+    )
+    seg_k = np.sqrt(
+        np.diff(gx, axis=0) ** 2 + np.diff(gy, axis=0) ** 2
+        + np.diff(gz, axis=0) ** 2
+    )
+    actual_strike_range = [float(sx_seg.min()), float(sx_seg.max())]
+    actual_dip_range = [float(seg_k.min()), float(seg_k.max())]
+    actual_grid_strike_range = [
+        float(seg_j.min()), float(seg_j.max())
+    ]
 
     base_s = int(cfg.get("station_index_base", 1))
     stations = []
@@ -356,6 +403,10 @@ def build_tangshan_inputs(cfg: dict):
         "ref_utmx0": float(ref_utmx0),
         "ref_utmy0": float(ref_utmy0),
         "strike_estimate_deg": strike_estimate,
+        "dip_direction_sign": dip_direction_sign,
+        "strike_spacing_range_m": actual_strike_range,
+        "dip_spacing_range_m": actual_dip_range,
+        "grid_strike_spacing_range_m": actual_grid_strike_range,
     }
     return x_phys, y_phys, z_phys, fields, station_doc, meta, metric
 
@@ -415,6 +466,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "strike_fit_deg": meta["strike_fit_deg"],
             "fault_strike_spacing": float(cfg["grid"]["strike_spacing"]),
             "fault_dip_spacing": float(cfg["grid"]["dip_spacing"]),
+            "fault_strike_spacing_min": meta["strike_spacing_range_m"][0],
+            "fault_strike_spacing_max": meta["strike_spacing_range_m"][1],
+            "dip_direction_sign": meta["dip_direction_sign"],
         },
     )
     write_initial_stress(out / "init_stress_1.nc", fields, x, y, z)
@@ -428,6 +482,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"strike_fit={meta['strike_fit_deg']:.3f} deg, "
         f"slip_region_global={meta['slip_region_global']}, "
         f"nucleation_center_global={meta['nucleation_center_global']}, "
+        f"strike_spacing_m=[{meta['strike_spacing_range_m'][0]:.3f},"
+        f"{meta['strike_spacing_range_m'][1]:.3f}], "
+        f"dip_spacing_m=[{meta['dip_spacing_range_m'][0]:.3f},"
+        f"{meta['dip_spacing_range_m'][1]:.3f}], "
+        f"dip_direction_sign={meta['dip_direction_sign']}, "
         f"fault_stations={station_path}"
     )
     return 0
@@ -435,3 +494,133 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---------------------------------------------------------------------------
+# MATLAB-named preparation helpers (translated from example/tangshanzw/prep_fault)
+# ---------------------------------------------------------------------------
+
+def dyn_par_set(config_path: Optional[Path] = None) -> dict:
+    """Return the Tangshan parameter set (port of ``dyn_par_set.m``)."""
+    path = Path(config_path) if config_path is not None else _CONFIG_PATH
+    return load_config(path)
+
+
+def coordtrans_ll2xy(lat, lon, ref_lat, ref_lon,
+                     ellipsoid: str = "bessel1841"):
+    """Port of ``coordtrans_ll2xy.m``: lat/lon to UTM using ref-point zone."""
+    lat_a = np.atleast_1d(np.asarray(lat, dtype=np.float64))
+    lon_a = np.atleast_1d(np.asarray(lon, dtype=np.float64))
+    ref_lon = float(np.asarray(ref_lon).reshape(-1)[0])
+    zone = int(math.floor((ref_lon + 180.0) / 6.0)) + 1
+    x, y = utm_forward(lat_a, lon_a, zone, ellipsoid)
+    if np.ndim(lat) == 0:
+        return float(x[0]), float(y[0])
+    return x, y
+
+
+def _extend_symm_legacy(a: np.ndarray) -> np.ndarray:
+    a = np.array(a, dtype=np.float64, copy=True)
+    m, n = a.shape
+    for i in range(1, 4):
+        a[i - 1, :] = 2.0 * a[3, :] - a[7 - i, :]
+        a[:, i - 1] = 2.0 * a[:, 3] - a[:, 7 - i]
+        a[m - i, :] = 2.0 * a[m - 4, :] - a[2 * (m - 3) - (m - i + 1) - 1, :]
+        a[:, n - i] = 2.0 * a[:, n - 4] - a[:, 2 * (n - 3) - (n - i + 1) - 1]
+    return a
+
+
+def cal_metric(x, y, z, dh: float) -> dict:
+    """Port of ``cal_metric.m`` (MATLAB layout ``(nj, nk)``).
+
+    Returns the same metric keys as the MATLAB function, including the
+    legacy area factor ``jac = y_et*z_zt - y_zt*z_et``.  The solver pipeline
+    uses :func:`fault_common.compute_plane_metric` with the dimensionless jac.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    z = np.asarray(z, dtype=np.float64)
+    nj, nk = x.shape
+    ny, nz = nj + 6, nk + 6
+    x_g = np.zeros((ny, nz), dtype=np.float64)
+    y_g = np.zeros((ny, nz), dtype=np.float64)
+    z_g = np.zeros((ny, nz), dtype=np.float64)
+    x_g[3:3 + nj, 3:3 + nk] = x
+    y_g[3:3 + nj, 3:3 + nk] = y
+    z_g[3:3 + nj, 3:3 + nk] = z
+    x_g = _extend_symm_legacy(x_g)
+    y_g = _extend_symm_legacy(y_g)
+    z_g = _extend_symm_legacy(z_g)
+    c1, c2, c3 = -1.0 / 60.0, 3.0 / 20.0, -3.0 / 4.0
+    c5, c6, c7 = 3.0 / 4.0, -3.0 / 20.0, 1.0 / 60.0
+
+    def d_et(g):
+        return (
+            c1 * g[0:nj, 3:3 + nk] + c2 * g[1:nj + 1, 3:3 + nk]
+            + c3 * g[2:nj + 2, 3:3 + nk] + c5 * g[4:nj + 4, 3:3 + nk]
+            + c6 * g[5:nj + 5, 3:3 + nk] + c7 * g[6:nj + 6, 3:3 + nk]
+        )
+
+    def d_zt(g):
+        return (
+            c1 * g[3:3 + nj, 0:nk] + c2 * g[3:3 + nj, 1:nk + 1]
+            + c3 * g[3:3 + nj, 2:nk + 2] + c5 * g[3:3 + nj, 4:nk + 4]
+            + c6 * g[3:3 + nj, 5:nk + 5] + c7 * g[3:3 + nj, 6:nk + 6]
+        )
+
+    x_et, y_et, z_et = d_et(x_g), d_et(y_g), d_et(z_g)
+    x_zt, y_zt, z_zt = d_zt(x_g), d_zt(y_g), d_zt(z_g)
+    x_xi = np.full((nj, nk), float(dh), dtype=np.float64)
+    y_xi = np.zeros((nj, nk), dtype=np.float64)
+    z_xi = np.zeros((nj, nk), dtype=np.float64)
+    jac = y_et * z_zt - y_zt * z_et
+    xix = np.zeros((nj, nk)); xiy = np.zeros((nj, nk)); xiz = np.zeros((nj, nk))
+    etx = np.zeros((nj, nk)); ety = np.zeros((nj, nk)); etz = np.zeros((nj, nk))
+    ztx = np.zeros((nj, nk)); zty = np.zeros((nj, nk)); ztz = np.zeros((nj, nk))
+    for k in range(nk):
+        for j in range(nj):
+            M = np.array([
+                [x_xi[j, k], x_et[j, k], x_zt[j, k]],
+                [y_xi[j, k], y_et[j, k], y_zt[j, k]],
+                [z_xi[j, k], z_et[j, k], z_zt[j, k]],
+            ], dtype=np.float64)
+            N = np.linalg.inv(M)
+            xix[j, k], xiy[j, k], xiz[j, k] = N[0, 0], N[0, 1], N[0, 2]
+            etx[j, k], ety[j, k], etz[j, k] = N[1, 0], N[1, 1], N[1, 2]
+            ztx[j, k], zty[j, k], ztz[j, k] = N[2, 0], N[2, 1], N[2, 2]
+    return {
+        "x_xi": x_xi, "y_xi": y_xi, "z_xi": z_xi,
+        "x_et": x_et, "y_et": y_et, "z_et": z_et,
+        "x_zt": x_zt, "y_zt": y_zt, "z_zt": z_zt,
+        "jac": jac,
+        "xix": xix, "xiy": xiy, "xiz": xiz,
+        "etx": etx, "ety": ety, "etz": etz,
+        "ztx": ztx, "zty": zty, "ztz": ztz,
+    }
+
+
+def cal_basevectors(metric: dict):
+    """Port of ``cal_basevectors.m``: return n, m, l with shape (3, nj, nk)."""
+    n = np.stack([metric["xix"], metric["xiy"], metric["xiz"]], axis=0)
+    m = np.stack([metric["x_et"], metric["y_et"], metric["z_et"]], axis=0)
+    n = n / np.linalg.norm(n, axis=0, keepdims=True)
+    m = m / np.linalg.norm(m, axis=0, keepdims=True)
+    l = np.cross(n, m, axis=0)
+    return n, m, l
+
+
+def conf_fault_grid(cfg: Optional[dict] = None) -> dict:
+    """Port of ``conf_fault_grid.m`` using the Python generator pipeline."""
+    cfg = dyn_par_set() if cfg is None else cfg
+    x, y, z, fields, stations, meta, metric = build_tangshan_inputs(cfg)
+    return {
+        "x": x, "y": y, "z": z, "fields": fields,
+        "stations": stations, "meta": meta, "metric": metric,
+    }
+
+
+def conf_fault_stress(cfg: Optional[dict] = None) -> dict:
+    """Port of ``conf_fault_stress.m``: return initial-stress/friction fields."""
+    cfg = dyn_par_set() if cfg is None else cfg
+    x, y, z, fields, stations, meta, metric = build_tangshan_inputs(cfg)
+    return fields

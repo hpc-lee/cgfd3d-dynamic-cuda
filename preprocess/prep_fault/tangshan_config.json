@@ -12,12 +12,13 @@
     "pad_strike_start": 100,
     "pad_strike_end": 100,
     "pad_dip": 100,
-    "strike_interpolation": "spline"
+    "strike_interpolation": "spline",
+    "dip_direction_sign": 1
   },
   "friction": {
     "slip_region": {
       "j1": 101,
-      "j2": 891,
+      "j2": 907,
       "k1": 101,
       "k2": 310,
       "index_base": 1,
@@ -55,6 +56,10 @@
     "fault_directory": "preprocess/fault_plane_tangshan",
     "fault_station_file": "preprocess/fault_station_tangshan.json"
   },
+  "surface_stations": [
+    {"name": "recv0_x_y_z", "along_strike_y_m": 19400.6, "offset_m": 1200.0},
+    {"name": "recv1_x_y_z", "along_strike_y_m": 19400.6, "offset_m": -2100.0}
+  ],
   "fault_stations": [
     {"name": "recv1_y_z", "fault": 0, "y": 201, "z": 200},
     {"name": "recv2_y_z", "fault": 0, "y": 401, "z": 200},

@@ -87,7 +87,17 @@ python3 preprocess/prep_fault/gen_fault_plane.py
 \end{lstlisting}
 
 The non-planar Tangshan example uses
-\texttt{preprocess/prep\_fault/gen\_fault\_tangshan.py}.
+\texttt{preprocess/prep\_fault/gen\_fault\_tangshan.py}.  It resamples the
+surface trace uniformly by arc length (forcing both endpoints to the input
+trace endpoints for linear and spline interpolation), computes nucleation
+distances from the true fault-plane coordinates, and prints the actual strike
+and dip spacing ranges.  \texttt{grid.dip\_direction\_sign} (+1 by default,
+preserving dip toward strike+90 deg; -1 flips it) selects the dip direction;
+Tangshan surface stations are located relative to the trace at configured
+along-strike positions with signed normal offsets and their distance/side are
+printed.  The shallow-scaling floor is
+$\max(\texttt{depth\_scale\_min\_fraction},dz/\texttt{depth\_scale\_limit})$,
+with the configured minimum defaulting to 0.05.
 
 \section{Time Integration and Trial Traction}
 

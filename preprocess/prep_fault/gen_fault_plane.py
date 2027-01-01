@@ -97,6 +97,8 @@ def build_inputs(cfg: dict):
         cj,
         ck,
         (j1, j2, k1, k2),
+        x_phys=x_phys,
+        y_phys=y_phys,
     )
     radius = float(nu["radius"])
     transition = float(
@@ -115,6 +117,8 @@ def build_inputs(cfg: dict):
         })
     station_doc = {"coordinate_type": "index", "stations": stations}
     meta = {
+        "strike_spacing_range_m": [dy, dy],
+        "dip_spacing_range_m": [dz, dz],
         "slip_region_global": [j1, j2, k1, k2],
         "nucleation_center_global": [cj, ck],
         "nucleation_radius_m": radius,
@@ -173,6 +177,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"grid=(nk={x.shape[0]}, nj={x.shape[1]}), "
         f"slip_region_global={meta['slip_region_global']}, "
         f"nucleation_center_global={meta['nucleation_center_global']}, "
+        f"strike_spacing_m=[{meta['strike_spacing_range_m'][0]:.3f},"
+        f"{meta['strike_spacing_range_m'][1]:.3f}], "
+        f"dip_spacing_m=[{meta['dip_spacing_range_m'][0]:.3f},"
+        f"{meta['dip_spacing_range_m'][1]:.3f}], "
         f"fault_stations={station_path}"
     )
     return 0

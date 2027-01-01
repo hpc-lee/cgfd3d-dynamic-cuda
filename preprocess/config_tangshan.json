@@ -1,6 +1,6 @@
 {
   "grid": {
-    "shape": [200, 991, 310],
+    "shape": [200, 1007, 310],
     "type": "fault_plane",
     "fault_interval": 90.0
   },
@@ -68,7 +68,7 @@
     {
       "name": "volume_vel",
       "start": [0, 0, 309],
-      "count": [200, 991, 1],
+      "count": [200, 1007, 1],
       "increment": [1, 1, 1],
       "time_start": 99,
       "time_increment": 100,
@@ -79,7 +79,7 @@
   ],
   "fault": {
     "x_index": [99],
-    "grid": [[100, 890, 100, 309]],
+    "grid": [[100, 906, 100, 309]],
     "geometry_directory": "preprocess/fault_plane_tangshan",
     "initial_stress_directory": "preprocess/fault_plane_tangshan",
     "method": 2,

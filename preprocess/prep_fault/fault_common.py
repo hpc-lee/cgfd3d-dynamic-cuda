@@ -154,6 +154,8 @@ def compute_stress_and_friction(
     center_j: float,
     center_k: float,
     box: Tuple[int, int, int, int],
+    x_phys: torch.Tensor = None,
+    y_phys: torch.Tensor = None,
 ) -> Dict[str, torch.Tensor]:
     """Build initial stress and friction fields on the full fault plane.
 
@@ -171,16 +173,16 @@ def compute_stress_and_friction(
             f"initial_stress.depth_scale_limit must be > 0, got {limit}"
         )
     min_frac_raw = st.get("depth_scale_min_fraction")
-    if min_frac_raw is None:
-        # Default: keep at least 5% strength, and never below one depth cell
-        # of the shallow scaling interval.
-        min_frac = max(0.05, float(dz) / limit)
-    else:
-        min_frac = float(min_frac_raw)
+    min_frac_cfg = 0.05 if min_frac_raw is None else float(min_frac_raw)
+    # The effective floor is at least one depth cell of the scaling interval,
+    # derived from dz, and never below the configured minimum (default 0.05).
+    min_frac_dz = float(dz) / limit
+    min_frac = max(min_frac_cfg, min_frac_dz)
     if not (0.0 < min_frac <= 1.0):
         raise ValueError(
             "initial_stress.depth_scale_min_fraction must be in (0, 1], "
-            f"got {min_frac}"
+            f"got {min_frac} (from config {min_frac_cfg}, dz/limit "
+            f"{min_frac_dz})"
         )
     scale = torch.ones_like(depth)
     shallow = depth < limit
@@ -201,10 +203,25 @@ def compute_stress_and_friction(
     trans_layers = int(nu["transition_layers"])
     transition = float(nu.get("transition_distance", trans_layers * dz))
     r2 = radius + transition
-    dist = torch.sqrt(
-        ((j_coords.to(torch.float64)[None, :] - float(center_j)) * dy) ** 2
-        + ((k_coords.to(torch.float64)[:, None] - float(center_k)) * dz) ** 2
-    ).expand_as(depth)
+    if x_phys is not None and y_phys is not None:
+        x64 = x_phys.to(torch.float64)
+        y64 = y_phys.to(torch.float64)
+        ci = int(round(float(center_j)))
+        ck = int(round(float(center_k)))
+        if not (0 <= ck < x64.shape[0] and 0 <= ci < x64.shape[1]):
+            raise ValueError(
+                f"nucleation center index ({ci}, {ck}) outside fault grid "
+                f"({x64.shape[1]}, {x64.shape[0]})"
+            )
+        dx = x64 - x64[ck, ci]
+        dy_c = y64 - y64[ck, ci]
+        dz_c = z64 - z64[ck, ci]
+        dist = torch.sqrt(dx * dx + dy_c * dy_c + dz_c * dz_c)
+    else:
+        dist = torch.sqrt(
+            ((j_coords.to(torch.float64)[None, :] - float(center_j)) * dy) ** 2
+            + ((k_coords.to(torch.float64)[:, None] - float(center_k)) * dz) ** 2
+        ).expand_as(depth)
     asp = torch.zeros_like(dist)
     asp[dist <= radius] = 1.0
     trans_mask = (dist > radius) & (dist <= r2)

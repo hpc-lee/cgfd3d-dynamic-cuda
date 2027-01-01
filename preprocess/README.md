@@ -11,11 +11,15 @@ regenerated before a run.
 
 - surface trace `prep_fault/data/tangshan_strike_reverse.txt` and dip profile
   `prep_fault/data/tangshan_dip.txt` (70 deg, 20 km; a four-segment option is
-  also provided), projected with Bessel-1841 UTM and rotated to the local
-  strike frame;
-- generated fault plane `310 x 991` points (90 m spacing), 100-point padding
-  along strike and dip; active box `j = 101..891, k = 101..310` (1-based);
-- wavefield grid `200 x 991 x 310`, fault at `x_index = 99`, 20-layer CFSPML
+  also provided), projected with Bessel-1841 UTM, resampled uniformly by arc
+  length (endpoints fixed to the trace endpoints), and rotated to the local
+  strike frame; `grid.dip_direction_sign` (+1 default, preserving dip toward
+  strike+90 deg; -1 flips it) selects the dip direction; surface stations are
+  located on the trace at the configured along-strike positions with signed
+  normal offsets (1.2 km left, 2.1 km right) and the generator prints their
+  distance and side;
+- generated fault plane `310 x 1007` points (resampled uniformly along strike by arc length, actual spacing about 90.10 m; dip spacing 90 m vertical / 95.78 m down-dip), 100-point padding along strike and dip; active box `j = 101..907, k = 101..310` (1-based);
+- wavefield grid `200 x 1007 x 310`, fault at `x_index = 99`, 20-layer CFSPML
   boundaries and a free top, homogeneous half-space `rho = 2670`,
   `vp = 6000`, `vs = 3464`, `dt = 0.006 s`, 4000 steps, method 2;
 - initial stress `Sv = 120 MPa`, `SH = 1.88 Sv`, `Sh = 0.38 Sv`, vertical
