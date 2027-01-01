@@ -61,8 +61,6 @@ are given) with the global strike angle.  Generated files are written as
 
 ## TPV example case
 
-## TPV example case
-
 `preprocess/config.json` is a self-consistent TPV-style vertical planar fault
 case:
 
@@ -106,6 +104,7 @@ Then run the solver and plot the final free-surface snapshot:
 ```bash
 python3 -m cgfd3d preprocess/config.json
 python3 post/plot_example.py
+python3 post/plot_rupture.py preprocess/config.json
 ```
 
 ## Tools

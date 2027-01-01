@@ -62,11 +62,14 @@ python3 preprocess/prep_station/gen_station.py
 python3 preprocess/prep_fault/gen_fault_plane.py
 python3 -m cgfd3d preprocess/config.json --verbose 101
 python3 post/plot_example.py
+python3 post/plot_rupture.py preprocess/config.json
 ```
 
 The generated fault geometry/stress files (`preprocess/fault_plane/`), station
 JSON files, and `output/` are ignored by git.  `post/plot_example.py` writes
-`post/example_figure.png`.
+`post/example_figure.png`.  `post/plot_rupture.py` writes final slip,
+rupture time, peak slip rate, slip-rate GIF, fault-station traces,
+moment-rate curve and PGV map to `output/figures/`.
 
 ## Default example case
 
@@ -84,7 +87,7 @@ for its input and source-NetCDF generation commands.
 | Friction | Slip region `j = 50..350`, `k = 50..200` (1-based fault-plane indices): `mu_s = 0.26`, `mu_d = 0.24`, `Dc = 0.2 m`; locked outside (`mu_s = 1500`) |
 | Nucleation | Circular patch radius 1 km at fault-plane `(j, k) = (200, 150)`, outer 15-layer cosine transition |
 | Stations | 7 surface stations `recv0_x_y_z..recv6_x_y_z` across the fault at `y = 20000 m`, `z = 0`; 6 fault stations `recv1_y_z..recv6_y_z` on the fault plane |
-| Time and output | `dt = 0.004 s` (CFL-safe, below the estimated 12.5 ms limit), 2500 steps (10 s); free-surface velocity snapshot every 100 steps (25 frames); fault output every `io_skip = 100` steps (`fault_i1_*.nc`) |
+| Time and output | `dt = 0.004 s` (CFL-safe, below the estimated 12.5 ms limit), 2500 steps (10 s); free-surface velocity snapshot every 100 steps (25 frames); fault output every `io_skip = 100` steps (`fault_i1_*.nc`; frame `m+1` time `t0 + (1 + m*100)*dt`, times read from the file `time` variable) |
 
 ## MPI runs
 

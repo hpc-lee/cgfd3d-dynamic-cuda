@@ -15,7 +15,7 @@ import torch
 from netCDF4 import Dataset
 
 from cgfd3d.config import load_config
-from ._shared import axis_slice
+from ._shared import axis_slice, event_name
 
 
 def _open_check(fname: str, func_name: str) -> Dataset:
@@ -265,3 +265,314 @@ def gather_pgvad(output_dir: str, varnm: str = "PGV", px: int = 0,
         return arr[
             3 + gj0:3 + gj0 + nj, 3 + gi0:3 + gi0 + ni
         ].contiguous()
+
+
+# ---------------------------------------------------------------------------
+# Dynamic-fault output readers
+# ---------------------------------------------------------------------------
+
+_FAULT_TIME_VARS = (
+    "Tn", "Ts1", "Ts2", "Vs", "Vs1", "Vs2",
+    "Slip", "Slip1", "Slip2",
+)
+_FAULT_FINAL_VARS = ("Peak_vs", "Init_t0")
+
+
+def _fault_roles(dims):
+    roles = {}
+    for pos, raw in enumerate(dims):
+        name = str(raw).strip().lower()
+        if name.startswith("time") or name == "nt":
+            roles["time"] = pos
+        elif name in ("k", "nk", "nz", "z"):
+            roles["k"] = pos
+        elif name in ("j", "nj", "ny", "y"):
+            roles["j"] = pos
+    return roles
+
+
+def _fault_plane_array(var, varnm: str, fname: str):
+    dims = tuple(str(d) for d in var.dimensions)
+    roles = _fault_roles(dims)
+    if "k" not in roles or "j" not in roles:
+        raise ValueError(
+            f"gather_fault: variable {varnm!r} in {fname} has dims {dims}; "
+            "expected (k, j)"
+        )
+    raw = torch.as_tensor(var[:], dtype=torch.float32)
+    if raw.ndim != 2:
+        raise ValueError(
+            f"gather_fault: variable {varnm!r} in {fname} must be 2-D, "
+            f"got shape {tuple(raw.shape)}"
+        )
+    perm = (roles["k"], roles["j"])
+    if perm != (0, 1):
+        raw = raw.permute(*perm)
+    return raw.contiguous()
+
+
+def _fault_time_array(var, varnm: str, fname: str, ntime: int):
+    dims = tuple(str(d) for d in var.dimensions)
+    roles = _fault_roles(dims)
+    if any(r not in roles for r in ("time", "k", "j")):
+        raise ValueError(
+            f"gather_fault: variable {varnm!r} in {fname} has dims {dims}; "
+            "expected (time, k, j)"
+        )
+    raw = torch.as_tensor(var[:], dtype=torch.float32)
+    if raw.ndim != 3 or int(raw.shape[roles["time"]]) != int(ntime):
+        raise ValueError(
+            f"gather_fault: variable {varnm!r} in {fname} has shape "
+            f"{tuple(raw.shape)}, inconsistent with time length {ntime}"
+        )
+    perm = (roles["time"], roles["k"], roles["j"])
+    if perm != (0, 1, 2):
+        raw = raw.permute(*perm)
+    return raw.contiguous()
+
+
+def gather_fault(parfnm: str, output_dir: str, fault_id: int, varnm: str,
+                 nlayer=None, subs=(1, 1, 1), subc=(-1, -1, -1),
+                 subt=(1, 1, 1)):
+    """Read a fault-plane output variable from ``fault_i<id>_px0_py0_pz0.nc``.
+
+    Fault files have dimensions ``(time, k, j)`` (``k`` upward, ``j`` along
+    strike) with one frame every ``fault.io_skip`` steps.  With
+    ``nlayer=None`` the full time series is returned as ``(data, time)`` with
+    ``data`` shaped ``(nt, k, j)`` and ``time`` shaped ``(nt,)``.  With an
+    integer ``nlayer >= 1`` one 1-based frame is selected and returned as
+    ``(data, t)`` with ``data`` shaped ``(k, j)`` and scalar ``t``.  All
+    times are read from the file's ``time`` variable.
+
+    ``Peak_vs`` and ``Init_t0`` are 2-D ``(k, j)`` variables; use
+    :func:`gather_fault_final` for them.
+    """
+    del parfnm
+    fault_id = int(fault_id)
+    if fault_id < 1:
+        raise ValueError(f"fault_id must be >= 1, got {fault_id}")
+    fname = os.path.join(
+        output_dir, f"fault_i{fault_id}_px0_py0_pz0.nc"
+    )
+    with _open_check(fname, "gather_fault") as ds:
+        if varnm not in ds.variables:
+            raise ValueError(
+                f"gather_fault: variable {varnm!r} not found in {fname}; "
+                "available: " + ", ".join(sorted(ds.variables))
+            )
+        if varnm in _FAULT_FINAL_VARS:
+            raise ValueError(
+                f"gather_fault: {varnm!r} is time-independent; use "
+                "gather_fault_final()"
+            )
+        if "time" not in ds.variables:
+            raise ValueError(f"gather_fault: {fname} has no 'time' variable")
+        time = torch.as_tensor(ds.variables["time"][:], dtype=torch.float32)
+        time = time.reshape(-1)
+        var = ds.variables[varnm]
+        dims = tuple(str(d) for d in var.dimensions)
+        if len(dims) == 2:
+            data = _fault_plane_array(var, varnm, fname)
+            if nlayer is None:
+                return data, time
+            return data, float(time[nlayer - 1])
+        data = _fault_time_array(var, varnm, fname, len(time))
+    if nlayer is None:
+        return data, time
+    layer = int(nlayer)
+    if layer < 1 or layer > int(time.numel()):
+        raise ValueError(
+            f"gather_fault: layer {layer} out of range 1..{time.numel()}"
+        )
+    # Apply spatial subsampling only after orientation to (time, k, j).
+    sl_k, _ = axis_slice(data.shape[1], subs[2], subc[2], subt[2], "k/j")
+    sl_j, _ = axis_slice(data.shape[2], subs[1], subc[1], subt[1], "k/j")
+    if int(subs[0]) != 1 or int(subc[0]) != -1 or int(subt[0]) != 1:
+        raise ValueError("gather_fault: i subsampling is not applicable")
+    return (
+        data[layer - 1, sl_k, sl_j].contiguous(),
+        float(time[layer - 1]),
+    )
+
+
+def gather_fault_final(parfnm: str, output_dir: str, fault_id: int = 1,
+                       subs=(1, 1, 1), subc=(-1, -1, -1),
+                       subt=(1, 1, 1)):
+    """Read final ``Peak_vs`` and ``Init_t0`` fields as ``(Peak_vs, Init_t0)``."""
+    del parfnm
+    fault_id = int(fault_id)
+    if fault_id < 1:
+        raise ValueError(f"fault_id must be >= 1, got {fault_id}")
+    fname = os.path.join(
+        output_dir, f"fault_i{fault_id}_px0_py0_pz0.nc"
+    )
+    out = []
+    with _open_check(fname, "gather_fault_final") as ds:
+        for name in _FAULT_FINAL_VARS:
+            if name not in ds.variables:
+                raise ValueError(
+                    f"gather_fault_final: variable {name!r} not found in "
+                    f"{fname}"
+                )
+            arr = _fault_plane_array(ds.variables[name], name, fname)
+            sl_k, _ = axis_slice(arr.shape[0], subs[2], subc[2], subt[2],
+                                 "k/j")
+            sl_j, _ = axis_slice(arr.shape[1], subs[1], subc[1], subt[1],
+                                 "k/j")
+            if int(subs[0]) != 1 or int(subc[0]) != -1 or int(subt[0]) != 1:
+                raise ValueError(
+                    "gather_fault_final: i subsampling is not applicable"
+                )
+            out.append(arr[sl_k, sl_j].contiguous())
+    return out[0], out[1]
+
+
+def gather_fault_coord(parfnm: str, fault_id: int):
+    """Read ``fault_coord_<id>.nc`` as a dict of plane arrays.
+
+    Returns keys ``x``, ``y``, ``z``, ``jac`` with shape ``(nk, nj)`` and
+    ``vec_n``, ``vec_m``, ``vec_l`` with shape ``(3, nk, nj)``.
+    """
+    cfg = load_config(parfnm)
+    if cfg.fault is None:
+        raise ValueError(
+            f"gather_fault_coord: configuration {parfnm} has no fault section"
+        )
+    if not cfg.fault.geometry_directory:
+        raise ValueError(
+            "gather_fault_coord: fault.geometry_directory is empty"
+        )
+    fault_id = int(fault_id)
+    if fault_id < 1:
+        raise ValueError(f"fault_id must be >= 1, got {fault_id}")
+    geom_dir = cfg.fault.geometry_directory
+    fname = os.path.join(geom_dir, f"fault_coord_{fault_id}.nc")
+    if not os.path.exists(fname):
+        # Resolve paths written relative to the repository root when the
+        # caller runs from another working directory.
+        from pathlib import Path
+
+        cfg_dir = Path(parfnm).resolve().parent
+        for base in (cfg_dir, cfg_dir.parent):
+            cand = base / geom_dir / f"fault_coord_{fault_id}.nc"
+            if cand.exists():
+                fname = str(cand)
+                break
+    gnj = int(cfg.grid.shape[1])
+    gnk = int(cfg.grid.shape[2])
+    from cgfd3d.io.fault import read_fault_geometry
+
+    geo = read_fault_geometry(fname, gnj, gnk)
+    missing = [
+        name for name in (
+            "x", "y", "z", "vec_n", "vec_m", "vec_l", "jac"
+        ) if name not in geo
+    ]
+    if missing:
+        raise ValueError(
+            f"fault geometry {fname} missing variable(s): "
+            + ", ".join(missing)
+        )
+    return {
+        name: geo[name].contiguous()
+        for name in ("x", "y", "z", "vec_n", "vec_m", "vec_l", "jac")
+    }
+
+
+def gather_fault_stations(parfnm: str, output_dir: str):
+    """Read ``<event>.fault_stations.nc`` and return a dictionary of arrays.
+
+    The returned dictionary contains ``time`` (nt,), ``station_name`` (list
+    of names), ``x``, ``y``, ``z``, ``fault`` (nstation,) and every fault
+    component ``Tn``, ``Ts1``, ``Ts2``, ``Vs``, ``Vs1``, ``Vs2``,
+    ``Slip``, ``Slip1``, ``Slip2`` with shape ``(nt, nstation)``.
+    """
+    cfg = load_config(parfnm)
+    if cfg.source_file:
+        event = event_name(cfg.source_file)
+    else:
+        event = cfg.output.event or "fault"
+    fname = os.path.join(output_dir, f"{event}.fault_stations.nc")
+    with _open_check(fname, "gather_fault_stations") as ds:
+        # Fault-station files use the event name in output.event only when a
+        # source event is absent; if the configured name does not exist, try
+        # any single *.fault_stations.nc in the directory as a fallback.
+        if "time" not in ds.variables:
+            raise ValueError(
+                f"gather_fault_stations: {fname} has no 'time' variable"
+            )
+        names = []
+        if "station_name" in ds.variables:
+            raw_names = ds.variables["station_name"][:]
+            names = [
+                row.tobytes().decode("utf-8").rstrip("\x00 ")
+                if hasattr(row, "tobytes")
+                else bytes(row).decode("utf-8").rstrip("\x00 ")
+                for row in raw_names
+            ]
+        out = {
+            "time": torch.as_tensor(
+                ds.variables["time"][:], dtype=torch.float32
+            ).reshape(-1),
+            "station_name": names,
+        }
+        for name in ("x", "y", "z", "fault"):
+            if name in ds.variables:
+                out[name] = torch.as_tensor(
+                    ds.variables[name][:], dtype=torch.float32
+                ).reshape(-1)
+        for name in _FAULT_TIME_VARS:
+            if name in ds.variables:
+                raw = torch.as_tensor(
+                    ds.variables[name][:], dtype=torch.float32
+                )
+                if raw.ndim == 2 and raw.shape[0] != out["time"].numel() \
+                        and raw.shape[1] == out["time"].numel():
+                    raw = raw.t()
+                out[name] = raw.contiguous()
+    return out
+
+
+def gather_pgvad(output_dir: str, varnm: str = "PGV", px: int = 0,
+                 py: int = 0, pz: int = 0, physical_only: bool = True,
+                 return_coords: bool = False):
+    """Read a 2-D PGV/PGA/PGD variable from ``PG_V_A_D_px*_py*_pz*.nc``.
+
+    When ``physical_only`` is true the three ghost rows/columns on each side
+    are removed using the global start/count attributes.  When
+    ``return_coords`` is true, the free-surface ``x``, ``y`` coordinate
+    arrays with shape ``(nj, ni)`` are also returned as ``(arr, x, y)``;
+    these come from the top physical plane of ``coord_px0_py0_pz0.nc``.
+    """
+    fname = os.path.join(
+        output_dir, f"PG_V_A_D_px{int(px)}_py{int(py)}_pz{int(pz)}.nc"
+    )
+    with _open_check(fname, "gather_pgvad") as ds:
+        if varnm not in ds.variables:
+            raise ValueError(
+                f"gather_pgvad: variable {varnm!r} not found in {fname}"
+            )
+        arr = torch.as_tensor(ds.variables[varnm][:], dtype=torch.float32)
+        if not physical_only:
+            if return_coords:
+                raise ValueError(
+                    "gather_pgvad: return_coords requires physical_only=True"
+                )
+            return arr
+        gstart = list(ds.getncattr("global_index_of_first_physical_points"))
+        counts = list(ds.getncattr("count_index_of_physical_points"))
+        ni, nj = int(counts[0]), int(counts[1])
+        gi0, gj0 = int(gstart[0]), int(gstart[1])
+        arr = arr[
+            3 + gj0:3 + gj0 + nj, 3 + gi0:3 + gi0 + ni
+        ].contiguous()
+    if not return_coords:
+        return arr
+    coord_name = os.path.join(output_dir, "coord_px0_py0_pz0.nc")
+    with _open_check(coord_name, "gather_pgvad") as cds:
+        x = torch.as_tensor(cds.variables["x"][-1], dtype=torch.float32)
+        y = torch.as_tensor(cds.variables["y"][-1], dtype=torch.float32)
+    # Match the physical plane window described by the PGVAD attributes.
+    x = x[gj0:gj0 + nj, gi0:gi0 + ni].contiguous()
+    y = y[gj0:gj0 + nj, gi0:gi0 + ni].contiguous()
+    return arr, x, y

@@ -18,6 +18,9 @@ output/
   event_example.line_x_1.nc        receiver-line traces
   event_example.line_y_1.nc        receiver-line traces
   PG_V_A_D_px0_py0_pz0.nc          free-surface PGV/PGA/PGD (free top)
+  fault_i1_px0_py0_pz0.nc          fault-plane time series (dynamic fault)
+  event_example.fault_stations.nc  fault-station traces (dynamic fault)
+  figures/                         standard rupture figures (plot_rupture.py)
 \end{lstlisting}
 
 Volume files (coordinates, metric, media) have dimensions \texttt{(k, j, i)}
@@ -85,8 +88,10 @@ files and return plot-ready arrays or figures.  Common entry points:
   \item NetCDF readers in \texttt{post.netcdf\_io}:
         \texttt{gather\_coord}, \texttt{gather\_media},
         \texttt{gather\_metric}, \texttt{gather\_snap},
-        \texttt{gather\_slice}, \texttt{gather\_pgvad}, and
-        \texttt{open\_netcdf};
+        \texttt{gather\_slice}, \texttt{gather\_pgvad},
+        \texttt{gather\_fault}, \texttt{gather\_fault\_final},
+        \texttt{gather\_fault\_coord}, \texttt{gather\_fault\_stations},
+        and \texttt{open\_netcdf};
   \item \texttt{post.draw\_grid\_coord}: plot grid coordinate lines on a
         selected $x$, $y$, or $z$ plane;
   \item \texttt{post.draw\_media}: plot medium properties
@@ -98,7 +103,10 @@ files and return plot-ready arrays or figures.  Common entry points:
         output;
   \item \texttt{post.draw\_slice}: extract and plot an arbitrary global
         grid slice from the snapshot volume with optional GIF output;
-  \item \texttt{post.draw\_seismo\_recv}: plot station seismograms.
+  \item \texttt{post.draw\_seismo\_recv}: plot station seismograms;
+  \item \texttt{post.draw\_fault}, \texttt{post.draw\_fault\_stations},
+        \texttt{post.moment\_rate}, \texttt{post.draw\_pgvad}: plot
+        dynamic-fault fields, stations, moment rate and free-surface PGV.
 \end{itemize}
 
 Example usage from a Python script or interactive shell:
@@ -140,6 +148,100 @@ time-slice parameters whose full signatures and defaults are defined in
 the corresponding modules under \texttt{post/}.  The NetCDF readers work
 for both serial and MPI-gathered outputs because MPI output gathering
 writes the same file layout as serial runs.
+
+
+\section{Dynamic-fault output}
+
+When a dynamic fault is configured, the solver writes one fault-plane file
+per fault, \texttt{fault\_i<id>\_px0\_py0\_pz0.nc}, and, when fault stations
+are configured, \texttt{<event>.fault\_stations.nc}.  The fault-plane file
+has dimensions \texttt{(time, k, j)} with \texttt{k} upward and \texttt{j}
+along strike.  Its structure is:
+
+\begin{center}
+\begin{tabular}{lll}
+\hline
+Variable & Dimensions & Meaning \\
+\hline
+\texttt{time} & \texttt{(time)} & frame time in s \\
+\texttt{Tn} & \texttt{(time, k, j)} & normal traction (Pa) \\
+\texttt{Ts1}, \texttt{Ts2} & \texttt{(time, k, j)} & strike/dip shear traction (Pa) \\
+\texttt{Vs} & \texttt{(time, k, j)} & slip-rate magnitude $V_s$ (m/s) \\
+\texttt{Vs1}, \texttt{Vs2} & \texttt{(time, k, j)} & shear components of slip rate (m/s) \\
+\texttt{Slip} & \texttt{(time, k, j)} & cumulative slip $\int V_s\,dt$ (m) \\
+\texttt{Slip1}, \texttt{Slip2} & \texttt{(time, k, j)} & cumulative slip components (m) \\
+\texttt{Peak\_vs} & \texttt{(k, j)} & maximum slip rate (m/s) \\
+\texttt{Init\_t0} & \texttt{(k, j)} & rupture initiation time (s) \\
+\hline
+\end{tabular}
+\end{center}
+
+For \texttt{fault.io\_skip = s}, frames are written at completed steps
+$it+1=1+ms$ ($m=0,1,\ldots$), so the $(m+1)$-th frame time is
+$t=t_0+(1+ms)\,dt$.  Always read frame times from the file's \texttt{time}
+variable; output starts at the first completed step ($t_0+dt$), not at
+$t_0$.  \texttt{Slip} is the cumulative slip magnitude; \texttt{Slip1} and
+\texttt{Slip2} are the cumulative components along the strike and dip
+tangent vectors.  A fault point is marked as ruptured
+(\texttt{Init\_t0} set and \texttt{flag\_rup}=1) when $V_s>10^{-3}$~m/s;
+points that never rupture retain the initial sentinel value
+$\texttt{Init\_t0}=-9999.9$~s.  \texttt{Peak\_vs} and \texttt{Init\_t0}
+are written as final fields at normal termination.
+
+The geometry file \texttt{fault\_coord\_<id>.nc} contains \texttt{x},
+\texttt{y}, \texttt{z} and \texttt{jac} with dimensions \texttt{(nk, nj)}
+and \texttt{vec\_n}, \texttt{vec\_m}, \texttt{vec\_l} with dimensions
+\texttt{(dim, nk, nj)}.  The fault-station file has dimensions
+\texttt{(time, station, name\_len)} and variables \texttt{time},
+\texttt{station\_name}, \texttt{x}, \texttt{y}, \texttt{z}, \texttt{fault},
+\texttt{Tn}, \texttt{Ts1}, \texttt{Ts2}, \texttt{Vs}, \texttt{Vs1},
+\texttt{Vs2}, \texttt{Slip}, \texttt{Slip1}, \texttt{Slip2}, sampled every
+time step at post-step times $t_0+(it+1)dt$.
+
+\section{Dynamic-fault post-processing}
+
+The \texttt{post} package provides fault readers and plotting helpers:
+
+\begin{itemize}
+  \item \texttt{gather\_fault(parfnm, output\_dir, fault\_id, varnm,
+        nlayer=None)}: return the full time series \texttt{(data, time)} or,
+        for a 1-based \texttt{nlayer}, one frame \texttt{(data, t)}; times
+        always come from the file \texttt{time} variable;
+  \item \texttt{gather\_fault\_final}: read \texttt{Peak\_vs} and
+        \texttt{Init\_t0};
+  \item \texttt{gather\_fault\_coord}: read \texttt{x}, \texttt{y},
+        \texttt{z}, \texttt{vec\_n}, \texttt{vec\_m}, \texttt{vec\_l},
+        \texttt{jac};
+  \item \texttt{gather\_fault\_stations}: read
+        \texttt{<event>.fault\_stations.nc};
+  \item \texttt{draw\_fault}: plot any of the eleven fault variables using
+        true fault-plane coordinates (along-strike distance versus depth),
+        optionally overlay \texttt{Init\_t0} contours on \texttt{Slip},
+        and write a slip-rate GIF;
+  \item \texttt{draw\_fault\_stations}: multi-component fault-station
+        traces in physical units (no normalization by default; tractions
+        in MPa, slip in m);
+  \item \texttt{moment\_rate}: compute
+        $M(t)=\sum \mu\,\mathrm{jac}\,dh^2\,V_s(t)$ (N~m/s), integrated
+        moment, $M_0$ (N~m) and $M_w=\frac{2}{3}(\log_{10}M_0-9.1)$;
+  \item \texttt{gather\_pgvad(..., return\_coords=True)} returns the
+        free-surface \texttt{x}, \texttt{y} coordinates together with the
+        PGV/PGA/PGD plane, and \texttt{draw\_pgvad} plots them.
+\end{itemize}
+
+\texttt{post/plot\_rupture.py} generates the standard figure set from one
+configuration file into \texttt{<output.directory>/figures/}: final slip
+with rupture-time contours, rupture time, peak slip rate, slip-rate GIF,
+fault-station histories, moment-rate curve, and the free-surface PGV map:
+
+\begin{lstlisting}[language=bash]
+python3 post/plot_rupture.py preprocess/config.json
+python3 post/plot_rupture.py --config preprocess/config_tangshan.json
+\end{lstlisting}
+
+The moment-rate calculation uses \texttt{dh = grid.fault\_interval} and
+$\mu=\rho V_s^2$ from a homogeneous medium configuration (or explicit
+\texttt{rho}/\texttt{vs} arguments).
 
 \section{Notes on output conventions}
 
